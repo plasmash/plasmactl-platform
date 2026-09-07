@@ -93,7 +93,7 @@ func (u *Up) Run(ctx context.Context, name, tags string, options UpOptions) erro
 
 		err := u.executeAction(ctx, "platform:deploy", action.InputParams{
 			"name": name,
-			"tags":        tags,
+			"tags": tags,
 		}, action.InputParams{
 			"image": options.Image,
 			"debug": options.Debug,
@@ -137,7 +137,11 @@ func (u *Up) Run(ctx context.Context, name, tags string, options UpOptions) erro
 	if options.Local {
 		u.Term().Info().Println("Starting local build")
 
-		// Commands executed sequentially: compose → prepare → sync → deploy
+		// Commands executed sequentially: compose → sync → prepare → deploy.
+		// sync writes the propagated versions into the merged model
+		// (.plasma/model/compose/merged); prepare copies that model into
+		// .plasma/model/prepare, which deploy consumes — so sync must run
+		// before prepare or its versions never reach the deploy.
 		err = u.executeAction(ctx, "model:compose", nil, action.InputParams{
 			"skip-not-versioned":  true,
 			"conflicts-verbosity": options.ConflictsVerbosity,
@@ -145,6 +149,12 @@ func (u *Up) Run(ctx context.Context, name, tags string, options UpOptions) erro
 		}, options.Persistent, options.Streams)
 		if err != nil {
 			return fmt.Errorf("compose error: %w", err)
+		}
+
+		u.Term().Println()
+		err = u.executeAction(ctx, "component:sync", nil, nil, options.Persistent, options.Streams)
+		if err != nil {
+			return fmt.Errorf("sync error: %w", err)
 		}
 
 		u.Term().Println()
@@ -160,14 +170,9 @@ func (u *Up) Run(ctx context.Context, name, tags string, options UpOptions) erro
 			u.Term().Info().Println("--skip-prepare option detected: Skipping prepare execution")
 		}
 
-		err = u.executeAction(ctx, "component:sync", nil, nil, options.Persistent, options.Streams)
-		if err != nil {
-			return fmt.Errorf("sync error: %w", err)
-		}
-
 		err = u.executeAction(ctx, "platform:deploy", action.InputParams{
 			"name": name,
-			"tags":        tags,
+			"tags": tags,
 		}, action.InputParams{
 			"debug": options.Debug,
 		}, options.Persistent, options.Streams)
