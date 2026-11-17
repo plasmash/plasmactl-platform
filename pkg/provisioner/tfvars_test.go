@@ -30,9 +30,9 @@ func TestBuildTFVars_LegacyOVH(t *testing.T) {
 	assert.False(t, hasNew)
 }
 
-func TestBuildTFVars_NewScaleway(t *testing.T) {
+func TestBuildTFVars_ElasticMetal(t *testing.T) {
 	v := buildTFVars(ProviderConfig{
-		Provider:          "scaleway",
+		Provider:          "elastic_metal",
 		ScalewayAccessKey: "AK",
 		ScalewaySecretKey: "SK",
 		ProjectID:         "PID",
@@ -40,6 +40,22 @@ func TestBuildTFVars_NewScaleway(t *testing.T) {
 	assert.Equal(t, "AK", v["scaleway_access_key"])
 	assert.Equal(t, "SK", v["scaleway_secret_key"])
 	assert.Equal(t, "PID", v["scaleway_project_id"])
+}
+
+// Dedibox writes no tfvars at all: it renders no HCL. Credentials reach the
+// SDK through ProviderConfig, so a tfvars file for provider "scaleway" would
+// be a secret written to disk for nothing to read.
+func TestBuildTFVars_DediboxWritesNothing(t *testing.T) {
+	for _, p := range []string{"scaleway", "dedibox"} {
+		v := buildTFVars(ProviderConfig{
+			Provider:          p,
+			ScalewayAccessKey: "AK",
+			ScalewaySecretKey: "SK",
+			ProjectID:         "PID",
+			APIToken:          "legacy",
+		})
+		assert.Empty(t, v, "provider %q must produce no tfvars", p)
+	}
 }
 
 func TestBuildTFVars_OtherProviderToken(t *testing.T) {

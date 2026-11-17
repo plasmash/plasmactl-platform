@@ -16,13 +16,14 @@ import (
 // Used by validate to drive pass/warn/fail decisions per provider.
 //
 // Shapes:
-//   "empty"        — nothing set
-//   "legacy"       — Token set (old single-field shape)
-//   "ovh-new"      — ClientID + ClientSecret set
-//   "ovh-partial"  — only one of ClientID / ClientSecret
-//   "scw-new"      — AccessKey + SecretKey set
-//   "scw-partial"  — only one of AccessKey / SecretKey
-//   "mixed"        — Token set together with any new-shape field
+//
+//	"empty"        — nothing set
+//	"legacy"       — Token set (old single-field shape)
+//	"ovh-new"      — ClientID + ClientSecret set
+//	"ovh-partial"  — only one of ClientID / ClientSecret
+//	"scw-new"      — AccessKey + SecretKey set
+//	"scw-partial"  — only one of AccessKey / SecretKey
+//	"mixed"        — Token set together with any new-shape field
 func ShapeOfAPICreds(api schema.APIConfig) string {
 	hasToken := api.Token != ""
 	hasOVHNew := api.ClientID != "" && api.ClientSecret != ""
@@ -60,12 +61,12 @@ type ValidationCheck struct {
 
 // ValidateResult is the structured output for platform:validate
 type ValidateResult struct {
-	Name       string            `json:"name"`
-	Valid      bool              `json:"valid"`
-	Checks     []ValidationCheck `json:"checks"`
-	NodeCount  int               `json:"node_count"`
-	HasErrors  bool              `json:"has_errors"`
-	HasWarnings bool             `json:"has_warnings"`
+	Name        string            `json:"name"`
+	Valid       bool              `json:"valid"`
+	Checks      []ValidationCheck `json:"checks"`
+	NodeCount   int               `json:"node_count"`
+	HasErrors   bool              `json:"has_errors"`
+	HasWarnings bool              `json:"has_warnings"`
 }
 
 // Validate implements the platform:validate command
@@ -191,7 +192,8 @@ func (v *Validate) Execute() error {
 		case "legacy":
 			if strings.Contains(platform.Infrastructure.API.Token, "{{ .keyring.") {
 				prov := platform.Infrastructure.MetalProvider
-				if prov == "ovh" || prov == "scaleway" {
+				if prov == "ovh" || prov == "scaleway" || prov == "dedibox" ||
+					prov == "elastic_metal" || prov == "scaleway_elastic_metal" {
 					v.Term().Warning().Printfln("  ! api.token is deprecated for %s; migrate to 2-field form (plasmactl auth:login %s)", prov, prov)
 					v.result.Checks = append(v.result.Checks, ValidationCheck{Name: "api_creds", Status: "warning", Value: "deprecated-token"})
 					hasWarnings = true

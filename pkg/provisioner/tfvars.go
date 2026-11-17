@@ -26,7 +26,7 @@ func buildTFVars(cfg ProviderConfig) map[string]string {
 		} else if cfg.APIToken != "" {
 			v["api_token"] = cfg.APIToken
 		}
-	case "scaleway":
+	case "elastic_metal", "scaleway_elastic_metal":
 		if cfg.ScalewayAccessKey != "" {
 			v["scaleway_access_key"] = cfg.ScalewayAccessKey
 			v["scaleway_secret_key"] = cfg.ScalewaySecretKey
@@ -36,6 +36,10 @@ func buildTFVars(cfg ProviderConfig) map[string]string {
 		} else if cfg.APIToken != "" {
 			v["api_token"] = cfg.APIToken
 		}
+	case "scaleway", "dedibox":
+		// Dedibox is served by the SDK engine, which never renders HCL and
+		// never writes a tfvars file. Credentials travel in ProviderConfig.
+		return v
 	default:
 		if cfg.APIToken != "" {
 			v["api_token"] = cfg.APIToken

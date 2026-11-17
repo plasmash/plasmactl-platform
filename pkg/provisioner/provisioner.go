@@ -42,6 +42,11 @@ type ServerOutput struct {
 	PublicIP   string `json:"public_ip"`
 	FailoverIP string `json:"failover_ip"`
 	PrivateIP  string `json:"private_ip"`
+	// PublicMAC and PrivateMAC are the two physical NICs of a bare-metal
+	// node. os_flatcar's networkd stack is keyed on them, so a provider that
+	// can report them must: a node file without them cannot build its VLAN.
+	// Providers with no physical NICs (cloud VMs) leave both empty.
+	PublicMAC  string `json:"public_mac"`
 	PrivateMAC string `json:"private_mac"`
 	ServerID   string `json:"server_id"`
 	Zone       string `json:"zone"`
@@ -95,6 +100,12 @@ type ProviderConfig struct {
 	ScalewayAccessKey string
 	ScalewaySecretKey string
 	// ScalewayProjectID reuses the existing ProjectID field.
+
+	// PrivateNetworkID attaches Elastic Metal servers to an existing VPC
+	// private network. Empty renders no private_network block: creating the
+	// network itself is platform-scoped and outlives any single pool, so
+	// adopting one is a different problem from adopting a server.
+	PrivateNetworkID string
 }
 
 // providerTemplates maps provider names to their HCL templates
@@ -136,6 +147,34 @@ func templateFuncMap() template.FuncMap {
 				}
 			}
 			return n
+		},
+		// emImportID builds the Elastic Metal import ID. The provider wants
+		// "{zone}/{uuid}"; node files carry the bare UUID in
+		// provider_metadata.server_id, but a zone-qualified value is passed
+		// through untouched so a hand-written node file also works.
+		"emImportID": func(zone, id string) string {
+			if strings.Contains(id, "/") {
+				return id
+			}
+			return zone + "/" + id
+		},
+		// emImageIsID reports whether Image is an OS UUID rather than a
+		// "Name:version" pair. Both forms are accepted in platform.yaml:
+		// infrastructure.image is a free string shared with other providers.
+		"emImageIsID": func(image string) bool {
+			return !strings.Contains(image, ":")
+		},
+		"emImageName": func(image string) string {
+			if i := strings.Index(image, ":"); i >= 0 {
+				return image[:i]
+			}
+			return image
+		},
+		"emImageVersion": func(image string) string {
+			if i := strings.Index(image, ":"); i >= 0 {
+				return image[i+1:]
+			}
+			return ""
 		},
 		// poolMachine returns pool.Machine for the pool whose Name matches.
 		// Used by template_ovh.go to look up Machine for an adopted output entry
