@@ -32,7 +32,7 @@ func TestBuildTFVars_LegacyOVH(t *testing.T) {
 
 func TestBuildTFVars_ElasticMetal(t *testing.T) {
 	v := buildTFVars(ProviderConfig{
-		Provider:          "elastic_metal",
+		Provider:          "scaleway_elastic_metal",
 		ScalewayAccessKey: "AK",
 		ScalewaySecretKey: "SK",
 		ProjectID:         "PID",
@@ -46,7 +46,7 @@ func TestBuildTFVars_ElasticMetal(t *testing.T) {
 // SDK through ProviderConfig, so a tfvars file for provider "scaleway" would
 // be a secret written to disk for nothing to read.
 func TestBuildTFVars_DediboxWritesNothing(t *testing.T) {
-	for _, p := range []string{"scaleway", "dedibox"} {
+	for _, p := range []string{"scaleway", "scaleway_dedibox"} {
 		v := buildTFVars(ProviderConfig{
 			Provider:          p,
 			ScalewayAccessKey: "AK",

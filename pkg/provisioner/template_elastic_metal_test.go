@@ -16,7 +16,7 @@ import (
 func emShape() ProviderConfig {
 	return ProviderConfig{
 		EnvName:           "example-prod",
-		Provider:          "elastic_metal",
+		Provider:          "scaleway_elastic_metal",
 		Zone:              "fr-par-2",
 		Region:            "fr-par",
 		ProjectID:         "proj-1",
@@ -48,7 +48,7 @@ var (
 
 func renderEM(t *testing.T, cfg ProviderConfig) string {
 	t.Helper()
-	out, err := renderOnly("elastic_metal", cfg)
+	out, err := renderOnly("scaleway_elastic_metal", cfg)
 	require.NoError(t, err)
 	return out
 }
@@ -198,7 +198,7 @@ func TestEM_OutputsCoverBothSets(t *testing.T) {
 	// adopted keyed by import id, fresh keyed by generated hostname
 	assert.Contains(t, out, `"aaaaaaaa-0000-0000-0000-000000000001" = {`)
 	assert.Contains(t, out, `"example-prod-control-004" = {`)
-	assert.Contains(t, out, `provider    = "elastic_metal"`)
+	assert.Contains(t, out, `provider    = "scaleway_elastic_metal"`)
 	// machine must be resolvable for an adopted node, which carries a pool
 	// but not a machine
 	assert.Contains(t, out, `machine     = "EM-B112X-SSD"`)

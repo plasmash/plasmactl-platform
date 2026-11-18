@@ -704,7 +704,7 @@ func (e *dediboxEngine) Outputs(ctx context.Context) ([]ServerOutput, error) {
 			Region:     firstNonEmpty(s.Datacenter, e.cfg.Region),
 			Machine:    machine,
 			Pool:       pool,
-			Provider:   "scaleway",
+			Provider:   "scaleway_dedibox",
 		})
 	}
 	return out, nil

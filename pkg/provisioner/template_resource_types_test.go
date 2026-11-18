@@ -127,7 +127,7 @@ func TestNoTemplateResurrectsFictionalTypes(t *testing.T) {
 // Dedibox must not have a Terraform template, whatever it is called: having
 // one is what let a plan be attempted against resources that do not exist.
 func TestDediboxHasNoTerraformTemplate(t *testing.T) {
-	for _, name := range []string{"scaleway", "dedibox"} {
+	for _, name := range []string{"scaleway", "scaleway_dedibox"} {
 		_, ok := providerTemplates[name]
 		assert.False(t, ok,
 			"provider %q must have no HCL template: it is served by the Dedibox "+

@@ -57,10 +57,14 @@ plasmactl platform:create ski-dev \
 ```
 
 Options:
-- `--metal-provider`: Infrastructure provider (scaleway, elastic_metal, hetzner, ovh, aws, gcp, azure)
-  - `scaleway` is **Dedibox**, driven through the Scaleway SDK: the Terraform
-    provider has no Dedibox resources. `elastic_metal` is Scaleway's other
-    bare-metal product and is driven through Terraform. See D134.
+- `--metal-provider`: Infrastructure provider (scaleway_dedibox,
+  scaleway_elastic_metal, hetzner, ovh, aws, gcp, azure)
+  - Scaleway's two bare-metal products share no mechanism, so each name carries
+    its vendor. `scaleway_dedibox` is driven through the Scaleway SDK: the
+    Terraform provider has no Dedibox resources at all. `scaleway_elastic_metal`
+    is driven through Terraform. Bare `scaleway` is accepted as a **deprecated**
+    spelling of `scaleway_dedibox`, because every plasmactl v1 platform declares
+    it. See D134.
 - `--dns-provider`: DNS provider (ovh, cloudflare, route53)
 - `--domain`: Domain name for the platform
 - `--skip-dns`: Skip DNS configuration

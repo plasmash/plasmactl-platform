@@ -192,8 +192,8 @@ func (v *Validate) Execute() error {
 		case "legacy":
 			if strings.Contains(platform.Infrastructure.API.Token, "{{ .keyring.") {
 				prov := platform.Infrastructure.MetalProvider
-				if prov == "ovh" || prov == "scaleway" || prov == "dedibox" ||
-					prov == "elastic_metal" || prov == "scaleway_elastic_metal" {
+				if prov == "ovh" || prov == "scaleway" ||
+					prov == "scaleway_dedibox" || prov == "scaleway_elastic_metal" {
 					v.Term().Warning().Printfln("  ! api.token is deprecated for %s; migrate to 2-field form (plasmactl auth:login %s)", prov, prov)
 					v.result.Checks = append(v.result.Checks, ValidationCheck{Name: "api_creds", Status: "warning", Value: "deprecated-token"})
 					hasWarnings = true

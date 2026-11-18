@@ -56,17 +56,19 @@ const (
 
 // providerEngines records which mechanism serves which metal_provider value.
 //
-// "scaleway" maps to the Dedibox API on purpose: every platform built with
-// plasmactl v1 declares `metal_provider: scaleway` and every one of those
-// machines is a Dedibox. Changing the meaning of that value would break them,
-// so the value keeps pointing at Dedibox and gains a working engine. Elastic
-// Metal — a different product, with real Terraform resources — gets its own
-// name.
+// Scaleway sells two bare-metal products that share no mechanism, so each name
+// carries its vendor: "scaleway_dedibox" is served by the Scaleway SDK, because
+// the Terraform provider has no Dedibox resources at all, and
+// "scaleway_elastic_metal" by Terraform's scaleway_baremetal_* resources.
+//
+// Bare "scaleway" is kept as a deprecated spelling of scaleway_dedibox: every
+// platform built with plasmactl v1 declares `metal_provider: scaleway` and
+// every machine behind that value is a Dedibox, so changing what it means
+// would break them.
 var providerEngines = map[string]EngineKind{
-	"scaleway":               EngineDedibox,
-	"dedibox":                EngineDedibox,
-	"elastic_metal":          EngineTofu,
+	"scaleway_dedibox":       EngineDedibox,
 	"scaleway_elastic_metal": EngineTofu,
+	"scaleway":               EngineDedibox, // deprecated spelling of scaleway_dedibox
 	"ovh":                    EngineTofu,
 	"hetzner":                EngineTofu,
 	"aws":                    EngineTofu,

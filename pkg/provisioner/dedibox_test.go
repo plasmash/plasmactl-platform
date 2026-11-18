@@ -563,7 +563,7 @@ func TestDedibox_OutputsCarryBothMACs(t *testing.T) {
 	assert.Equal(t, "a0:00:00:00:00:02", ctl.PrivateMAC)
 	assert.Equal(t, "control", ctl.Pool)
 	assert.Equal(t, "Pro-4-L", ctl.Machine)
-	assert.Equal(t, "scaleway", ctl.Provider)
+	assert.Equal(t, "scaleway_dedibox", ctl.Provider)
 	assert.Empty(t, ctl.PrivateIP, "Dedibox private addressing is RPN; plasmactl allocates it")
 }
 

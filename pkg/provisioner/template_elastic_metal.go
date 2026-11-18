@@ -1,7 +1,6 @@
 package provisioner
 
 func init() {
-	RegisterTemplate("elastic_metal", elasticMetalTemplate)
 	RegisterTemplate("scaleway_elastic_metal", elasticMetalTemplate)
 }
 
@@ -203,7 +202,7 @@ output "servers" {
         region      = "{{ $.Region }}"
         machine     = "{{ poolMachine $existing.Pool $.Pools }}"
         pool        = "{{ $existing.Pool }}"
-        provider    = "elastic_metal"
+        provider    = "scaleway_elastic_metal"
       }
 {{- end }}
     },
@@ -223,7 +222,7 @@ output "servers" {
         region      = "{{ $.Region }}"
         machine     = "{{ $pool.Machine }}"
         pool        = "{{ $pool.Name }}"
-        provider    = "elastic_metal"
+        provider    = "scaleway_elastic_metal"
       }
 {{- end }}
 {{- end }}

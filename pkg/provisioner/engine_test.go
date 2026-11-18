@@ -16,10 +16,9 @@ import (
 // platform can choose either without the other changing meaning.
 func TestEngineKindFor(t *testing.T) {
 	cases := map[string]EngineKind{
-		"scaleway":               EngineDedibox,
-		"dedibox":                EngineDedibox,
-		"elastic_metal":          EngineTofu,
+		"scaleway_dedibox":       EngineDedibox,
 		"scaleway_elastic_metal": EngineTofu,
+		"scaleway":               EngineDedibox, // deprecated, must keep meaning Dedibox
 		"ovh":                    EngineTofu,
 		"hetzner":                EngineTofu,
 		"aws":                    EngineTofu,
