@@ -175,6 +175,7 @@ func TestLibvirtRemoteShape(t *testing.T) {
 		"a pool belongs to the host and orphans itself when rendered here")
 
 	assert.Contains(t, out, "source = { bridge = { bridge = var.node_interface } }")
+	assert.Contains(t, out, `default     = "br0"`, "the kind prefix must not reach the device name")
 	assert.Contains(t, out, `mac    = { address = "52:54:00:ab:cd:ef" }`)
 	assert.Contains(t, out, `public_ip   = "203.0.113.42"`)
 	assert.Contains(t, out, `private_mac = "52:54:00:ab:cd:ef"`)
@@ -196,4 +197,45 @@ func TestLibvirtRemoteShape(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, bare, "source = { user = {} }")
 	assert.Contains(t, bare, `public_ip   = ""`)
+}
+
+// A bridge and a libvirt network are attached by different XML, so the
+// platform says which it means. A libvirt network is the route that needs no
+// change to the host's own interface at all: libvirt builds virbr0 out of
+// nothing, enslaving no physical card, so the host's address, route and lease
+// are untouched - which is what makes it safe to do over the very link one is
+// connected through.
+func TestLibvirtInterfaceKinds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		declared string
+		wantName string
+		wantSrc  string
+	}{
+		"a libvirt network": {
+			declared: "network:default",
+			wantName: `default     = "default"`,
+			wantSrc:  "source = { network = { network = var.node_interface } }",
+		},
+		"a bridge, spelled out": {
+			declared: "bridge:br0",
+			wantName: `default     = "br0"`,
+			wantSrc:  "source = { bridge = { bridge = var.node_interface } }",
+		},
+		"a bare name is a bridge, as it was before": {
+			declared: "br0",
+			wantName: `default     = "br0"`,
+			wantSrc:  "source = { bridge = { bridge = var.node_interface } }",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := renderOnly("libvirt", ProviderConfig{
+				EnvName:   "t",
+				Interface: tc.declared,
+				Pools:     []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+			})
+			require.NoError(t, err)
+			assert.Contains(t, out, tc.wantName)
+			assert.Contains(t, out, tc.wantSrc)
+		})
+	}
 }

@@ -164,6 +164,12 @@ func templateFuncMap() template.FuncMap {
 		"libvirtURIFor": func(zone string) string {
 			return libvirtURI(ProviderConfig{Zone: zone})
 		},
+		// libvirtInterface splits a platform's `interface` into a kind and a
+		// device, so the template can emit the right XML for a bridge or for
+		// a libvirt network without asking the hypervisor what it was given.
+		"libvirtInterface": func(s string) libvirtNIC {
+			return parseLibvirtInterface(s)
+		},
 		"libvirtMachine": func(s string) libvirtMachineSpec {
 			spec, err := parseLibvirtMachine(s)
 			if err != nil {

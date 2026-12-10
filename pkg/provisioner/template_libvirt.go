@@ -90,7 +90,7 @@ variable "ssh_authorized_key" {
 variable "node_interface" {
   description = "Bridge or libvirt network the domain attaches to"
   type        = string
-  default     = "{{ .Interface }}"
+  default     = "{{ (libvirtInterface .Interface).Name }}"
 }
 
 # Where a domain's console log goes, on the HYPERVISOR. /var/log/libvirt/qemu
@@ -229,18 +229,27 @@ resource "libvirt_domain" "{{ $id }}" {
       },
     ]
 
-{{- if $.Interface }}
-    # A named interface: the domain sits on the host's own network, so its
-    # address is reachable from anywhere that address is routed - which is
-    # what a deploy from a laptop or from a CI runner needs. The MAC is
-    # DECLARED because a failover IP is bound to it by the metal provider
-    # before this domain exists.
-    # source.bridge is itself an object with a bridge field - the outer name
-    # is the kind of source, the inner one the device.
+{{- $nic := libvirtInterface $.Interface }}
+{{- if $nic.Name }}
+    # A named interface: the domain gets a real address on a real subnet, so
+    # anything that routes that subnet can reach it - which is what a deploy
+    # from a laptop or from a CI runner needs, directly or through a jump.
+    # The MAC is DECLARED because a failover IP is bound to it by the metal
+    # provider before this domain exists.
+    #
+    # Both source kinds are objects whose own field repeats the kind: the
+    # outer name says what sort of source it is, the inner one names the
+    # device. A libvirt NETWORK is a bridge the host builds out of nothing,
+    # enslaving no physical card - which is why attaching to one touches
+    # neither the host's address nor its route.
     interfaces = [
       {
         model  = { type = "virtio" }
+{{- if eq $nic.Kind "network" }}
+        source = { network = { network = var.node_interface } }
+{{- else }}
         source = { bridge = { bridge = var.node_interface } }
+{{- end }}
 {{- if $pool.MAC }}
         mac    = { address = "{{ $pool.MAC }}" }
 {{- end }}

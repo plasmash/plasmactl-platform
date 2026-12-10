@@ -119,6 +119,41 @@ func validateShapes() map[string]ProviderConfig {
 				{Name: "control", Zones: []string{"z"}, Machine: "EM-A210R-SATA", Count: 2},
 			},
 		},
+		// A hypervisor's shape: a named interface, a declared MAC and
+		// address, a storage pool the host already has. Only libvirt reads
+		// these; the other providers render exactly as in "greenfield", so
+		// the cost of the extra shape is one more validate per provider and
+		// the gain is that the bridge-and-network branch is checked by the
+		// provider's own schema rather than by a string comparison.
+		"hypervisor": {
+			EnvName:   "vtest",
+			Zone:      "qemu+ssh://operator@203.0.113.9/system",
+			Region:    "fr-par",
+			ProjectID: "11111111-1111-1111-1111-111111111111",
+			// Ubuntu:22.04 like the other shapes, NOT a qcow2 path: libvirt
+			// treats Image as an opaque string, but elastic_metal feeds it to
+			// scaleway_baremetal_os, which answered "invalid UUID:
+			// /srv/images/base.qcow2". A shared shape has to render for every
+			// registered template, not just the one it was written for.
+			Image:     "Ubuntu:22.04",
+			SSHKeyID:  "22222222-2222-2222-2222-222222222222",
+			Pool:      "plasma",
+			Interface: "network:default",
+			// The other providers' credentials, so their own templates still
+			// render their two-field branch.
+			ScalewayAccessKey: "SCWXXXXXXXXXXXXXXXXX",
+			ScalewaySecretKey: "33333333-3333-3333-3333-333333333333",
+			OVHClientID:       "cid",
+			OVHClientSecret:   "csec",
+			OVHEndpoint:       "ovh-eu",
+			APIToken:          "tok",
+			Pools: []PoolSpec{
+				{
+					Name: "node", Zones: []string{"z"}, Machine: "8c-24576m-128g", Count: 1,
+					MAC: "52:54:00:ab:cd:ef", IP: "203.0.113.42",
+				},
+			},
+		},
 		"adoption": {
 			EnvName:           "vtest",
 			Zone:              "fr-par-2",

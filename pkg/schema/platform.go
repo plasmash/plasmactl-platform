@@ -41,9 +41,20 @@ type Infrastructure struct {
 	// does. Same reasoning template_elastic_metal.go gives for not rendering
 	// a VPC private network.
 	//
-	// Interface is what a domain's NIC attaches to: a bridge, or a libvirt
-	// network. Empty falls back to user-mode networking, which only reaches
-	// the host it runs on.
+	// Interface is what a domain's NIC attaches to, and it carries its KIND
+	// because a bridge and a libvirt network are not the same thing and a
+	// template cannot ask the hypervisor which it was handed:
+	//
+	//	bridge:br0        a bridge device on the host
+	//	network:default   a network libvirt manages
+	//	br0               a bare name means bridge, as before
+	//
+	// Same convention as a pool's `machine`, which carries its size because
+	// libvirt has no catalogue to look one up in.
+	//
+	// Empty falls back to user-mode networking, which reaches only the host it
+	// runs on - there is no shape to deploy onto there, it exists so a
+	// platform declaring nothing still renders.
 	Pool      string `yaml:"pool,omitempty"      json:"pool,omitempty"`
 	Interface string `yaml:"interface,omitempty" json:"interface,omitempty"`
 }

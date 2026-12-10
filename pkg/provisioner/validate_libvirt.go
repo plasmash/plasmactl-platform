@@ -156,13 +156,43 @@ func parseLibvirtMachine(s string) (libvirtMachineSpec, error) {
 }
 
 // libvirtURI is the connection the template will use. qemu:///session is the
-// default because this platform runs rootless, which is what lets the machine
-// be removed without touching the host it ran on.
+// default because a local machine built rootless can be removed without
+// touching the host it ran on. A remote hypervisor must be qemu+ssh://.../
+// system: the session daemon is AUTOSPAWNED by libvirt's own client, so its
+// socket does not exist between uses and nothing remote can forward to it.
 func libvirtURI(config ProviderConfig) string {
 	if u := strings.TrimSpace(config.Zone); strings.HasPrefix(u, "qemu") {
 		return u
 	}
 	return "qemu:///session"
+}
+
+// libvirtNIC is what a platform's `interface` carries: a device, and the kind
+// of thing that device is. A bridge and a libvirt network are attached by
+// different XML, and a template cannot ask the hypervisor which it was given.
+type libvirtNIC struct {
+	Kind string // "bridge" or "network"
+	Name string // the device or network name; empty means user-mode
+}
+
+// parseLibvirtInterface reads "bridge:br0", "network:default", or a bare name,
+// which means a bridge - the spelling that predates this and the only one a
+// platform had before networks were attachable.
+func parseLibvirtInterface(s string) libvirtNIC {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return libvirtNIC{}
+	}
+	if kind, name, found := strings.Cut(s, ":"); found {
+		switch kind {
+		case "bridge", "network":
+			return libvirtNIC{Kind: kind, Name: strings.TrimSpace(name)}
+		}
+		// Not a kind we know: treat the whole string as a bridge name rather
+		// than silently dropping half of it.
+		return libvirtNIC{Kind: "bridge", Name: s}
+	}
+	return libvirtNIC{Kind: "bridge", Name: s}
 }
 
 // availableMemoryMiB reads MemAvailable, which is the kernel's own estimate of
