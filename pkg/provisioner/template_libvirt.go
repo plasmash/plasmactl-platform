@@ -44,12 +44,14 @@ terraform {
   }
 }
 
-# qemu:///session, not qemu:///system: this platform runs rootless, which is
-# what makes the machine removable without touching the host it runs on.
+# The connection. infrastructure.zone carries it when it starts with "qemu",
+# and qemu:///session is the fallback - rootless, which is what makes a local
+# machine removable without touching the host it runs on. A remote hypervisor
+# is the same provider over qemu+ssh://user@host/session.
 variable "libvirt_uri" {
   description = "libvirt connection URI"
   type        = string
-  default     = "qemu:///session"
+  default     = "{{ libvirtURIFor .Zone }}"
 }
 
 provider "libvirt" {

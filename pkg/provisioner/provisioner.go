@@ -147,6 +147,15 @@ func templateFuncMap() template.FuncMap {
 		// renderer on any machine that was not <n>c-<n>m-<n>g - found by
 		// TestRenderedTemplatesAreBalanced, whose bare shape passes "m".
 		// validateLibvirt is what rejects it, naming the expected form.
+		// libvirtURIFor renders the connection URI the same way libvirtURI()
+		// computes it for the preflight, so the template and the validator
+		// cannot disagree about where the machine is built. The template used
+		// to hardcode qemu:///session while libvirtURI() read the zone, so a
+		// platform naming a remote host was planned against the local session
+		// and failed on /run/user/1000/libvirt/libvirt-sock.
+		"libvirtURIFor": func(zone string) string {
+			return libvirtURI(ProviderConfig{Zone: zone})
+		},
 		"libvirtMachine": func(s string) libvirtMachineSpec {
 			spec, err := parseLibvirtMachine(s)
 			if err != nil {
