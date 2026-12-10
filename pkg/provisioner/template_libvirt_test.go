@@ -111,3 +111,40 @@ func TestLibvirtBootDevicesAreObjects(t *testing.T) {
 	// comment on purpose, so that a grep for the broken spelling lands on the
 	// explanation rather than on nothing.
 }
+
+// The four findings that only a real `tofu apply` against a real libvirt
+// could produce - the HCL is valid without any of them, so neither the
+// resource-type allowlist nor `tofu validate` says a word:
+//
+//   - no target.format makes the volume RAW, and a raw volume cannot have a
+//     backing store: "backing storage not supported for raw volumes"
+//   - libvirt_domain.id is the RUNTIME domain id, null while shut off, so
+//     server_id rendered as tonumber(null) and adoption had nothing to read
+//   - without running the domain is defined and never started, while the
+//     apply reports success
+//   - a cloudinit_disk's id is the checksum of its content, not a path:
+//     "Cannot access storage file '14ac7ca895413d6d'"
+//
+// Measured 2026-12-10 on a Dedibox over qemu+ssh, provider v0.9.9.
+func TestLibvirtApplyTimeFindingsStayFixed(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "t",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+	})
+	require.NoError(t, err)
+
+	// qcow2 on the volume AND on its backing store.
+	assert.Equal(t, 2, strings.Count(out, `type = "qcow2"`),
+		"both the volume target and its backing store must declare qcow2")
+
+	assert.Contains(t, out, "running     = true", "a domain nobody starts is not a node")
+	assert.Contains(t, out, "autostart   = true", "and it must come back after a host reboot")
+
+	assert.Contains(t, out, "server_id   = libvirt_domain.t_node_0.uuid")
+	assert.NotContains(t, out, "server_id   = libvirt_domain.t_node_0.id")
+
+	// Disks are attached by path on both resources.
+	assert.Contains(t, out, "file = libvirt_volume.t_node_0.path")
+	assert.Contains(t, out, "file = libvirt_cloudinit_disk.t_node_0.path")
+	assert.NotContains(t, out, "file = libvirt_cloudinit_disk.t_node_0.id")
+}

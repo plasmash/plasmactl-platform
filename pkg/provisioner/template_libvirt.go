@@ -132,8 +132,20 @@ resource "libvirt_volume" "{{ $id }}" {
   pool          = libvirt_pool.images.name
   capacity      = {{ $disk }}
   capacity_unit = "GiB"
+  # The format is NOT optional, though tofu validate accepts the file without
+  # it: libvirt then defaults the volume to raw, and the apply dies on
+  # "backing storage not supported for raw volumes". Declared on both the
+  # volume and its backing store.
+  target = {
+    format = {
+      type = "qcow2"
+    }
+  }
   backing_store = {
     path = var.base_image
+    format = {
+      type = "qcow2"
+    }
   }
 }
 
@@ -166,6 +178,12 @@ resource "libvirt_domain" "{{ $id }}" {
   vcpu        = {{ $vcpu }}
   memory      = {{ $mem }}
   memory_unit = "MiB"
+  # running is "started AFTER CREATION", so it only bites on create: added to
+  # a domain that already exists it changes nothing, and the domain this
+  # template made without it sat at "shut off" while the apply reported
+  # success. autostart brings it back after the host reboots.
+  running     = true
+  autostart   = true
 
   os = {
     type         = "hvm"
@@ -183,14 +201,19 @@ resource "libvirt_domain" "{{ $id }}" {
 
   devices = {
     disks = [
+      # path, never id. On both resources id is a different thing: a volume's
+      # id happens to equal its path in a dir pool, but a cloudinit_disk's is
+      # the CHECKSUM of its content, so the domain was handed
+      # "14ac7ca895413d6d" as a file and libvirt answered
+      # "Cannot access storage file: No such file or directory".
       {
-        source = { file = { file = libvirt_volume.{{ $id }}.id } }
+        source = { file = { file = libvirt_volume.{{ $id }}.path } }
         target = { dev = "vda", bus = "virtio" }
       },
       # The seed is a virtio DISK, not a cdrom: the cloud kernel carries no
       # sr_mod, so a cdrom is invisible to it and the guest comes up unseeded.
       {
-        source   = { file = { file = libvirt_cloudinit_disk.{{ $id }}.id } }
+        source   = { file = { file = libvirt_cloudinit_disk.{{ $id }}.path } }
         target   = { dev = "vdb", bus = "virtio" }
         readonly = true
       },
@@ -243,7 +266,11 @@ output "servers" {
       failover_ip = ""
       private_ip  = ""
       private_mac = ""
-      server_id   = libvirt_domain.{{ $id }}.id
+      # uuid, not id: libvirt_domain.id is the RUNTIME domain id, the integer
+      # virsh prints as "-" while a domain is shut off, so it rendered as
+      # tonumber(null) and left provider_metadata.server_id empty - which is
+      # the one field adoption reads on the next run.
+      server_id   = libvirt_domain.{{ $id }}.uuid
       zone        = ""
       region      = ""
       machine     = "{{ $pool.Machine }}"
