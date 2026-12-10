@@ -58,18 +58,15 @@ provider "libvirt" {
   uri = var.libvirt_uri
 }
 
-variable "images_dir" {
-  description = "Directory pool holding the base image and the overlays"
+# The storage pool is the HOST's, not ours: it outlives any pool of nodes, and
+# rendering it here left an orphan behind every failed apply, because the
+# engine wipes its state before each run and a pool has no import block the
+# way a node does. Whatever prepares the hypervisor creates it; we name it.
+# Same reasoning template_elastic_metal.go gives for the VPC private network.
+variable "pool_name" {
+  description = "Name of a storage pool the host already has"
   type        = string
-{{- if .Region }}
-  default     = "{{ .Region }}"
-{{- else }}
-  default     = null
-{{- end }}
-}
-
-locals {
-  images_dir = var.images_dir != null ? var.images_dir : pathexpand("~/.local/share/libvirt/images")
+  default     = "{{ if .Pool }}{{ .Pool }}{{ else }}{{ .EnvName }}{{ end }}"
 }
 
 variable "base_image" {
@@ -84,36 +81,25 @@ variable "ssh_authorized_key" {
   default     = "{{ .SSHKeyID }}"
 }
 
-# Host ports forwarded into the first node by passt. ssh is the only one the
-# deploy needs; http/https are what makes the platform reachable in a browser.
-# 443 is separate because binding it needs net.ipv4.ip_unprivileged_port_start
-# lowered, which is a host fact and may not hold - an empty value drops it.
-variable "forward_ssh" {
-  type    = number
-  default = 2222
+# What a domain's NIC attaches to: a bridge, or a libvirt network. Empty is
+# user-mode networking, which reaches only the host it runs on - it was passt
+# with forwarded ports here, and passt is built for a rootless session, could
+# not bind 443 under the system daemon, and gives a node whose only address is
+# the HYPERVISOR's loopback. Neither a laptop elsewhere nor a CI runner can
+# reach that, so it is no longer the default shape.
+variable "node_interface" {
+  description = "Bridge or libvirt network the domain attaches to"
+  type        = string
+  default     = "{{ .Interface }}"
 }
 
-variable "forward_http" {
-  type    = number
-  default = 8080
-}
-
-variable "forward_https" {
-  type    = number
-  default = 8443
-}
-
-variable "forward_https_privileged" {
-  type    = number
-  default = 443
-}
-
-resource "libvirt_pool" "images" {
-  name = "{{ .EnvName }}"
-  type = "dir"
-  target = {
-    path = local.images_dir
-  }
+# Where a domain's console log goes, on the HYPERVISOR. /var/log/libvirt/qemu
+# is where libvirtd already writes its own domain logs, so it exists and is
+# writable without asking anything of the platform.
+variable "serial_log_dir" {
+  description = "Directory on the hypervisor for domain console logs"
+  type        = string
+  default     = "/var/log/libvirt/qemu"
 }
 
 {{- range $i, $pool := .Pools }}
@@ -129,7 +115,7 @@ resource "libvirt_pool" "images" {
 # stays put. capacity is the overlay's virtual size, not what it occupies.
 resource "libvirt_volume" "{{ $id }}" {
   name          = "{{ $name }}.qcow2"
-  pool          = libvirt_pool.images.name
+  pool          = var.pool_name
   capacity      = {{ $disk }}
   capacity_unit = "GiB"
   # The format is NOT optional, though tofu validate accepts the file without
@@ -170,6 +156,30 @@ resource "libvirt_cloudinit_disk" "{{ $id }}" {
     hostname            = "{{ $name }}"
     ssh_authorized_keys = [var.ssh_authorized_key]
   })}"
+}
+
+# The seed has to be UPLOADED, and that is the whole reason this volume
+# exists - measured 2026-12-10 against a hypervisor over qemu+ssh.
+#
+# cloudinit_disk writes its ISO into the provider's own temp directory on the
+# machine running tofu and hands back a LOCAL path, so a remote libvirt
+# answered "Cannot access storage file /home/.../cloudinit-<sum>.iso: No such
+# file or directory". It has no pool to write into, and libvirt_ignition has
+# exactly the same shape - content, name, a read-only path - so neither can
+# deliver a configuration to a host that is not this one.
+#
+# libvirt_volume can: create.content takes a URL, a file:// one is read
+# locally and streamed into the REMOTE pool. Verified byte for byte - the
+# 43008-byte ISO arrived at 43008 bytes on the host. No capacity here: it is
+# computed from what is uploaded.
+resource "libvirt_volume" "{{ $id }}_seed" {
+  name = "{{ $name }}-seed.iso"
+  pool = var.pool_name
+  create = {
+    content = {
+      url = "file://${libvirt_cloudinit_disk.{{ $id }}.path}"
+    }
+  }
 }
 
 resource "libvirt_domain" "{{ $id }}" {
@@ -213,26 +223,48 @@ resource "libvirt_domain" "{{ $id }}" {
       # The seed is a virtio DISK, not a cdrom: the cloud kernel carries no
       # sr_mod, so a cdrom is invisible to it and the guest comes up unseeded.
       {
-        source   = { file = { file = libvirt_cloudinit_disk.{{ $id }}.path } }
+        source   = { file = { file = libvirt_volume.{{ $id }}_seed.path } }
         target   = { dev = "vdb", bus = "virtio" }
         readonly = true
       },
     ]
 
-    # User-mode networking with the passt backend, which is what lets an
-    # unprivileged process run this at all. The forwards are the only way in:
-    # there is no bridge and no address of our own on the host network.
+{{- if $.Interface }}
+    # A named interface: the domain sits on the host's own network, so its
+    # address is reachable from anywhere that address is routed - which is
+    # what a deploy from a laptop or from a CI runner needs. The MAC is
+    # DECLARED because a failover IP is bound to it by the metal provider
+    # before this domain exists.
+    # source.bridge is itself an object with a bridge field - the outer name
+    # is the kind of source, the inner one the device.
     interfaces = [
       {
-        model   = { type = "virtio" }
-        source  = { user = {} }
-        backend = { type = "passt" }
-        port_forward = [
-          { proto = "tcp", address = "127.0.0.1", ranges = [{ start = var.forward_ssh,   to = 22  }] },
-          { proto = "tcp", address = "127.0.0.1", ranges = [{ start = var.forward_http,  to = 80  }] },
-          { proto = "tcp", address = "127.0.0.1", ranges = [{ start = var.forward_https, to = 443 }] },
-          { proto = "tcp", address = "127.0.0.1", ranges = [{ start = var.forward_https_privileged, to = 443 }] },
-        ]
+        model  = { type = "virtio" }
+        source = { bridge = { bridge = var.node_interface } }
+{{- if $pool.MAC }}
+        mac    = { address = "{{ $pool.MAC }}" }
+{{- end }}
+      },
+    ]
+{{- else }}
+    # No interface named, so user-mode networking: the guest can reach out and
+    # nothing can reach in except through this host. Kept only so a platform
+    # with nothing declared still renders; it is not a shape to deploy onto.
+    interfaces = [
+      {
+        model  = { type = "virtio" }
+        source = { user = {} }
+      },
+    ]
+{{- end }}
+
+    # A domain with no console cannot be diagnosed: when the first one here
+    # came up unreachable, qemu was alive with the right disks and there was
+    # no way to see what the guest itself said. The log is on the HYPERVISOR,
+    # under the pool, so it survives the domain.
+    serials = [
+      {
+        source = { file = { path = "${var.serial_log_dir}/{{ $name }}-console.log" } }
       },
     ]
 
@@ -250,9 +282,7 @@ resource "libvirt_domain" "{{ $id }}" {
 {{- end }}
 {{- end }}
 
-# The contract plasmactl-node reads back to write node files. public_ip is the
-# loopback the forwards land on, which is the honest answer: the guest has no
-# address of its own that anything outside this host could reach.
+# The contract plasmactl-node reads back to write node files.
 output "servers" {
   description = "Provisioned servers"
   value = {
@@ -262,10 +292,15 @@ output "servers" {
 {{- $name := printf "%s-%s-%03d" $.EnvName $pool.Name (add $j 1) }}
     "{{ $name }}" = {
       hostname    = libvirt_domain.{{ $id }}.name
-      public_ip   = "127.0.0.1"
+      # DECLARED, not discovered. A domain whose address is set by its seed
+      # has no DHCP lease, so nothing can report it - and the old answer here
+      # was "127.0.0.1", the HYPERVISOR's loopback, which is reachable from
+      # neither another workstation nor a CI container. Empty is honest when
+      # nothing is declared; it is not an address anyone can use.
+      public_ip   = "{{ $pool.IP }}"
       failover_ip = ""
       private_ip  = ""
-      private_mac = ""
+      private_mac = "{{ $pool.MAC }}"
       # uuid, not id: libvirt_domain.id is the RUNTIME domain id, the integer
       # virsh prints as "-" while a domain is shut off, so it rendered as
       # tonumber(null) and left provider_metadata.server_id empty - which is

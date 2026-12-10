@@ -143,8 +143,57 @@ func TestLibvirtApplyTimeFindingsStayFixed(t *testing.T) {
 	assert.Contains(t, out, "server_id   = libvirt_domain.t_node_0.uuid")
 	assert.NotContains(t, out, "server_id   = libvirt_domain.t_node_0.id")
 
-	// Disks are attached by path on both resources.
+	// Disks are attached by path, and the seed by the UPLOADED volume rather
+	// than by the cloudinit_disk itself, whose path is local to whoever runs
+	// tofu and invisible to a remote hypervisor.
 	assert.Contains(t, out, "file = libvirt_volume.t_node_0.path")
-	assert.Contains(t, out, "file = libvirt_cloudinit_disk.t_node_0.path")
-	assert.NotContains(t, out, "file = libvirt_cloudinit_disk.t_node_0.id")
+	assert.Contains(t, out, "file = libvirt_volume.t_node_0_seed.path")
+	assert.NotContains(t, out, "file = libvirt_cloudinit_disk.t_node_0.path")
+	assert.Contains(t, out, `url = "file://${libvirt_cloudinit_disk.t_node_0.path}"`,
+		"the seed reaches a remote pool only by being uploaded")
+}
+
+// The shape the architecture asks for: a named interface, a declared MAC, a
+// declared address, a console log, and no storage pool of our own. Each of
+// those replaces something the laptop-shaped template did that cannot work
+// against a hypervisor that is not this machine.
+func TestLibvirtRemoteShape(t *testing.T) {
+	cfg := ProviderConfig{
+		EnvName:   "t",
+		Pool:      "plasma",
+		Interface: "br0",
+		Pools: []PoolSpec{{
+			Name: "node", Machine: "8c-24576m-128g", Count: 1,
+			MAC: "52:54:00:ab:cd:ef", IP: "203.0.113.42",
+		}},
+	}
+	out, err := renderOnly("libvirt", cfg)
+	require.NoError(t, err)
+
+	assert.Contains(t, out, `default     = "plasma"`, "the pool is named, not created")
+	assert.NotContains(t, out, `resource "libvirt_pool"`,
+		"a pool belongs to the host and orphans itself when rendered here")
+
+	assert.Contains(t, out, "source = { bridge = { bridge = var.node_interface } }")
+	assert.Contains(t, out, `mac    = { address = "52:54:00:ab:cd:ef" }`)
+	assert.Contains(t, out, `public_ip   = "203.0.113.42"`)
+	assert.Contains(t, out, `private_mac = "52:54:00:ab:cd:ef"`)
+	assert.Contains(t, out, "-console.log")
+
+	// passt and its loopback forwards are gone for good. Asserted on the HCL
+	// construct, not on the word: the template names passt in a comment
+	// explaining why it left, and an assertion on the word would fail on its
+	// own explanation.
+	assert.NotContains(t, out, `backend = { type = "passt" }`)
+	assert.NotContains(t, out, "port_forward")
+	assert.NotContains(t, out, `public_ip   = "127.0.0.1"`)
+
+	// With nothing declared it still renders, on user-mode networking.
+	bare, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "t",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, bare, "source = { user = {} }")
+	assert.Contains(t, bare, `public_ip   = ""`)
 }

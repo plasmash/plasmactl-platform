@@ -63,6 +63,8 @@ type PoolSpec struct {
 	Zones   []string // zones co-located on these nodes
 	Machine string   // hardware identifier (provider-specific)
 	Count   int      // number of nodes
+	MAC     string   // declared NIC address, for providers that cannot assign one meaningfully
+	IP      string   // declared address, for providers that cannot discover one
 }
 
 // ExistingNode represents a previously provisioned node for TF import.
@@ -106,6 +108,12 @@ type ProviderConfig struct {
 	// network itself is platform-scoped and outlives any single pool, so
 	// adopting one is a different problem from adopting a server.
 	PrivateNetworkID string
+
+	// Hypervisor providers only. Pool is a storage pool the host already has;
+	// Interface is the bridge or libvirt network a domain's NIC attaches to.
+	// See schema.Infrastructure for why neither is created here.
+	Pool      string
+	Interface string
 }
 
 // providerTemplates maps provider names to their HCL templates
