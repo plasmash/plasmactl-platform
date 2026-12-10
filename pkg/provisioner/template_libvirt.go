@@ -216,13 +216,27 @@ resource "libvirt_domain" "{{ $id }}" {
       # the CHECKSUM of its content, so the domain was handed
       # "14ac7ca895413d6d" as a file and libvirt answered
       # "Cannot access storage file: No such file or directory".
+      # The format has to be declared HERE TOO, and this is the eighth thing
+      # about this provider that reads fine and is not - measured 2026-12-10.
+      # Declaring qcow2 on the volume fixed its CREATION; the domain's disk
+      # has its own driver, and without a type libvirt wrote
+      #
+      #   <driver name='qemu' type='raw'/>  <backingStore/>
+      #
+      # so qemu opened a qcow2 as a RAW device: the guest saw the qcow2
+      # header where a filesystem should be, the backing image was never
+      # consulted, SeaBIOS found nothing bootable, and the domain sat
+      # "running" on 780ms of CPU with an empty console and an overlay that
+      # was never written to. Nothing in the apply complains.
       {
+        driver = { name = "qemu", type = "qcow2" }
         source = { file = { file = libvirt_volume.{{ $id }}.path } }
         target = { dev = "vda", bus = "virtio" }
       },
       # The seed is a virtio DISK, not a cdrom: the cloud kernel carries no
       # sr_mod, so a cdrom is invisible to it and the guest comes up unseeded.
       {
+        driver   = { name = "qemu", type = "raw" }
         source   = { file = { file = libvirt_volume.{{ $id }}_seed.path } }
         target   = { dev = "vdb", bus = "virtio" }
         readonly = true

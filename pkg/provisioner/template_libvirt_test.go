@@ -133,9 +133,16 @@ func TestLibvirtApplyTimeFindingsStayFixed(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// qcow2 on the volume AND on its backing store.
-	assert.Equal(t, 2, strings.Count(out, `type = "qcow2"`),
-		"both the volume target and its backing store must declare qcow2")
+	// qcow2 on the volume, on its backing store, AND on the domain's disk
+	// driver. The third is separate: the first two govern how the volume is
+	// created, the third how qemu opens it. Without it libvirt wrote
+	// <driver name='qemu' type='raw'/> over a qcow2 and the guest never
+	// booted, with no error anywhere.
+	assert.Equal(t, 3, strings.Count(out, `type = "qcow2"`),
+		"the volume, its backing store and the domain's disk driver each declare qcow2")
+	assert.Contains(t, out, `driver = { name = "qemu", type = "qcow2" }`)
+	assert.Contains(t, out, `driver   = { name = "qemu", type = "raw" }`,
+		"the seed is an ISO, so raw - declared rather than defaulted")
 
 	assert.Contains(t, out, "running     = true", "a domain nobody starts is not a node")
 	assert.Contains(t, out, "autostart   = true", "and it must come back after a host reboot")
