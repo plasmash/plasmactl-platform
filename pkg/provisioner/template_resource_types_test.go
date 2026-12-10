@@ -49,6 +49,15 @@ var verifiedResourceTypes = map[string][]string{
 	"scaleway_baremetal_server": {"resource"},
 	"scaleway_baremetal_offer":  {"data"},
 	"scaleway_baremetal_os":     {"data"},
+	// github.com/dmacvicar/terraform-provider-libvirt — docs/resources, listed
+	// at v0.9.9, the current release and the template's version floor:
+	// cloudinit_disk, combustion, domain, ignition, network, pool, volume.
+	// Only the three this template renders are entered here; ignition joins
+	// the list when the Flatcar shape renders it.
+	"libvirt_domain":         {"resource"},
+	"libvirt_volume":         {"resource"},
+	"libvirt_cloudinit_disk": {"resource"},
+	"libvirt_pool":           {"resource"},
 }
 
 // fictionalTypes must never reappear in any template. Keeping the list

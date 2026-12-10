@@ -72,6 +72,11 @@ var providerEngines = map[string]EngineKind{
 	"ovh":                    EngineTofu,
 	"hetzner":                EngineTofu,
 	"aws":                    EngineTofu,
+	// libvirt is a hypervisor rather than a vendor: the machine is a domain on
+	// a host we already have, reached locally or over qemu+ssh://. Listed even
+	// though EngineKindFor already defaults to Tofu, so this table reads as the
+	// set of known providers rather than a partial one.
+	"libvirt": EngineTofu,
 }
 
 // EngineKindFor reports the mechanism for a metal_provider value. Unknown

@@ -137,6 +137,23 @@ func templateFuncMap() template.FuncMap {
 			}
 			return s[len(s)-1]
 		},
+		// libvirtMachine reads a libvirt pool's `machine` string, which carries
+		// the size itself because libvirt has no catalogue to look an instance
+		// type up in. It reuses parseLibvirtMachine so the template and the
+		// validator cannot drift apart on the format.
+		//
+		// A malformed value renders zeros rather than failing: the template used
+		// to do its own splitList and `index $spec 1`, which PANICKED the
+		// renderer on any machine that was not <n>c-<n>m-<n>g - found by
+		// TestRenderedTemplatesAreBalanced, whose bare shape passes "m".
+		// validateLibvirt is what rejects it, naming the expected form.
+		"libvirtMachine": func(s string) libvirtMachineSpec {
+			spec, err := parseLibvirtMachine(s)
+			if err != nil {
+				return libvirtMachineSpec{}
+			}
+			return spec
+		},
 		// countExisting returns the number of ExistingNodes whose Pool == name.
 		// Used by template_ovh.go to compute fresh-create count per pool.
 		"countExisting": func(pool string, existing []ExistingNode) int {
