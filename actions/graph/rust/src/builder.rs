@@ -287,6 +287,39 @@ impl GraphBuilder {
                     let version = version_re
                         .captures(&text)
                         .and_then(|c| Some(c.get(1)?.as_str().trim().to_string()));
+                    // The free-form fields a consumer of this graph needs, which
+                    // the version regex cannot reach: `description` is a sentence
+                    // and `labels` is a list. Parsed with serde_yaml rather than
+                    // matched line by line, and silently skipped when the file
+                    // does not parse - a graph is not a validator.
+                    //
+                    // `dir` carries the directory the component was found in
+                    // (`flows`, `executors`, ...). The ontology maps both onto
+                    // kind `agent` on purpose, so this is the only place that
+                    // still tells them apart.
+                    let mut attrs: HashMap<String, String> = HashMap::new();
+                    attrs.insert("dir".to_string(), kind_plural_or_dir.to_string());
+                    if let Ok(meta) = serde_yaml::from_str::<serde_yaml::Value>(&text) {
+                        if let Some(plasma) = meta.get("plasma") {
+                            for key in ["description", "stage", "author", "scope"] {
+                                if let Some(v) = plasma.get(key).and_then(|v| v.as_str()) {
+                                    let v = v.trim();
+                                    if !v.is_empty() {
+                                        attrs.insert(key.to_string(), v.to_string());
+                                    }
+                                }
+                            }
+                            for key in ["labels", "tags"] {
+                                if let Some(seq) = plasma.get(key).and_then(|v| v.as_sequence()) {
+                                    let joined: Vec<&str> =
+                                        seq.iter().filter_map(|v| v.as_str()).collect();
+                                    if !joined.is_empty() {
+                                        attrs.insert(key.to_string(), joined.join(","));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // Path is component dir (two levels up from meta/plasma.yaml)
                     let comp_path = path
                         .parent()
@@ -298,7 +331,7 @@ impl GraphBuilder {
                         versioned: is_versioned(kind),
                         version,
                         path: comp_path,
-                        attrs: HashMap::new(),
+                        attrs,
                     });
                     n_comp += 1;
                 }
@@ -350,9 +383,14 @@ impl GraphBuilder {
                         }
 
                         // Extract flow_trigger/flow_output from flow_builder tasks
+                        // Prefiltered on the VARIABLE and not on the builder's
+                        // name: this model calls the role
+                        // <layer>.builders.flow, and the string "flow_builder"
+                        // appears in no component of it - so the old prefilter
+                        // matched nothing and no flow ever carried a trigger.
                         if kind_plural_or_dir == "flows"
                             && filename == "main.yaml"
-                            && memchr::memmem::find(&content, b"flow_builder").is_some()
+                            && memchr::memmem::find(&content, b"flow_trigger").is_some()
                         {
                             if let Some(fp) =
                                 extract_flow_vars(&component_name_str, &text)
@@ -1198,7 +1236,9 @@ fn extract_flow_vars(component: &str, text: &str) -> Option<FlowPending> {
             .get("name")
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        if !role_name.ends_with("flow_builder") {
+        // Both namings: <layer>.builders.flow, which is what the model uses,
+        // and *flow_builder, kept for whatever wrote it that way.
+        if !(role_name.ends_with(".builders.flow") || role_name.ends_with("flow_builder")) {
             continue;
         }
         let vars = match map.get(&serde_yaml::Value::String("vars".to_string())) {

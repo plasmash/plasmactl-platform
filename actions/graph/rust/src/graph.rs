@@ -268,6 +268,18 @@ impl PlatformGraph {
                 if let Some(ref p) = node.path {
                     entry["path"] = json!(p);
                 }
+                // Node attributes, which the builder fills and nothing used to
+                // read: flow_trigger and flow_output for an agent, the meta
+                // fields of a component, the zone and source of a variable.
+                // Sorted, so the same graph serializes to the same bytes.
+                if !node.attrs.is_empty() {
+                    let attrs: BTreeMap<&str, &str> = node
+                        .attrs
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect();
+                    entry["attrs"] = json!(attrs);
+                }
                 nodes.push(entry);
             }
         }
