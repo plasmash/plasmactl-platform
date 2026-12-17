@@ -195,6 +195,32 @@ resource "libvirt_domain" "{{ $id }}" {
   running     = true
   autostart   = true
 
+  # SANS CECI L'INVITE NE DEMARRE PAS DU TOUT, et le symptome ne nomme ni
+  # l'ACPI ni q35 - mesure le 2026-12-16 sur la plateforme local.
+  #
+  # Le fournisseur le dit dans son propre schema : « presence of this element
+  # enables ACPI, while its omission leaves it at libvirt's default behavior »,
+  # et ce defaut est SANS ACPI. Or type_machine ci-dessus vaut q35, ou TOUT
+  # peripherique est derriere un pcie-root-port. Sans ACPI l'invite ne peut
+  # sortir aucun de ces ports du D3cold :
+  #
+  #   ACPI BIOS Error (bug): A valid RSDP was not found
+  #   virtio-pci 0000:01:00.0: Unable to change power state from D3cold to D0,
+  #                            device inaccessible
+  #   ALERT! PARTUUID=... does not exist. Dropping to a shell!
+  #
+  # Donc ni disque ni carte reseau : le domaine tourne, l'apply reussit, aucun
+  # bail DHCP n'arrive jamais et le diagnostic part vers le reseau, qui n'y est
+  # pour rien. Meme forme qu'un deploiement rapportant failed=0 sur un travail
+  # qu'il n'a pas fait.
+  #
+  # Pose, le meme domaine enumere vda: vda1 vda14 vda15, monte sa racine et
+  # prend son bail a l'adresse reservee.
+  features = {
+    acpi = true
+    apic = {}
+  }
+
   os = {
     type         = "hvm"
     type_arch    = "x86_64"
