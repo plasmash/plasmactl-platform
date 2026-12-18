@@ -102,6 +102,41 @@ variable "serial_log_dir" {
   default     = "/var/log/libvirt/qemu"
 }
 
+# --- Import existing nodes: the domain's uuid is the adoption key ---
+#
+# Without this, a SECOND provision plans a CREATION for a domain that is
+# already running. The engine deletes terraform.tfstate before every run
+# (removeStateFiles, whose own comment says the state "is recomputed from
+# provider APIs + import blocks on every run"), so an import block is the only
+# thing left that can tell tofu the machine exists. aws, hetzner, ovh and
+# elastic_metal each carry one; libvirt carried none, which made that deletion
+# safe for every provider but this one.
+#
+# The id is provider_metadata.server_id out of the node file, which for libvirt
+# holds the domain's UUID. That uuid is read-only in dmacvicar/libvirt, so
+# unlike the MAC and the address it cannot be declared - it is the one
+# genuinely generated fact about a node here, and that is exactly what makes it
+# the adoption key.
+#
+# A first provision has no node file and therefore no ExistingNodes, so this
+# renders nothing at all - the same shape as template_aws.go and
+# template_hetzner.go, where the range over an empty list is the condition.
+#
+# NOT imported, and said out loud rather than left to be discovered: each
+# node's two libvirt_volume and its libvirt_cloudinit_disk. A volume is
+# imported by its KEY - the file's path inside the pool - and nothing in the
+# node file carries that, the pool being named rather than created here. So
+# adoption covers the domain and an apply over a live node still meets its
+# volumes; obtaining those keys is its own work item, and deriving them would
+# be guessing at the hypervisor's storage layout.
+{{- range $_, $existing := .ExistingNodes }}
+
+import {
+  to = libvirt_domain.{{ $.EnvName | replace "-" "_" }}_{{ $existing.Pool | replace "-" "_" }}_{{ $existing.Index }}
+  id = "{{ $existing.ImportID }}"
+}
+{{- end }}
+
 {{- range $i, $pool := .Pools }}
 {{- $spec := libvirtMachine $pool.Machine }}
 {{- $vcpu := $spec.VCPU }}

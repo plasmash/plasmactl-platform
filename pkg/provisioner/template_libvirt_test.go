@@ -246,3 +246,74 @@ func TestLibvirtInterfaceKinds(t *testing.T) {
 		})
 	}
 }
+
+// The import block, and the defect its absence is: the engine wipes
+// terraform.tfstate before every run, so an existing node is known to tofu
+// only through an `import {}`. aws, hetzner, ovh and elastic_metal all emit
+// one; libvirt emitted none, so a second `node:provision` on a libvirt
+// platform planned a CREATION for a domain that was already running.
+//
+// Keyed on provider_metadata.server_id, which for libvirt is the domain's
+// uuid - read-only in dmacvicar/libvirt, hence the only field adoption can
+// rely on.
+func TestLibvirtImportsExistingDomains(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName:   "vm",
+		Pool:      "plasma",
+		Interface: "network:default",
+		Pools: []PoolSpec{{
+			Name: "node", Machine: "8c-24576m-128g", Count: 2,
+			MAC: "52:54:00:ab:cd:ef", IP: "192.168.122.10",
+		}},
+		ExistingNodes: []ExistingNode{
+			{Pool: "node", Index: 0, ImportID: "44444444-4444-4444-4444-444444444444", Hostname: "vm-node-001"},
+			{Pool: "node", Index: 1, ImportID: "55555555-5555-5555-5555-555555555555", Hostname: "vm-node-002"},
+		},
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, strings.Count(out, "\nimport {"),
+		"one import block per existing node, no more")
+	assert.Contains(t, out, "to = libvirt_domain.vm_node_0")
+	assert.Contains(t, out, `id = "44444444-4444-4444-4444-444444444444"`)
+	assert.Contains(t, out, "to = libvirt_domain.vm_node_1")
+	assert.Contains(t, out, `id = "55555555-5555-5555-5555-555555555555"`)
+
+	// The address the import targets must be an address the template actually
+	// declares, or tofu answers "Configuration for import target does not
+	// exist". That is the whole failure mode of a hand-written import block.
+	assert.Contains(t, out, `resource "libvirt_domain" "vm_node_0"`)
+	assert.Contains(t, out, `resource "libvirt_domain" "vm_node_1"`)
+
+	// The uuid is what adoption reads back, so the two halves agree.
+	assert.Contains(t, out, "server_id   = libvirt_domain.vm_node_0.uuid")
+}
+
+// A hyphenated env or pool name reaches the import block through the same
+// `replace "-" "_"` the resource address uses, or the two drift and the import
+// names an address that does not exist.
+func TestLibvirtImportAddressMatchesHyphenatedNames(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "local-platform",
+		Pools:   []PoolSpec{{Name: "worker-pool", Machine: "4c-6144m-40g", Count: 1}},
+		ExistingNodes: []ExistingNode{
+			{Pool: "worker-pool", Index: 0, ImportID: "66666666-6666-6666-6666-666666666666"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, out, "to = libvirt_domain.local_platform_worker_pool_0")
+	assert.Contains(t, out, `resource "libvirt_domain" "local_platform_worker_pool_0"`)
+}
+
+// A first provision has no node file and so no ExistingNodes: nothing may be
+// imported, or tofu refuses the run outright on an id it cannot read.
+func TestLibvirtFirstProvisionEmitsNoImport(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "vm",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+	})
+	require.NoError(t, err)
+	assert.NotContains(t, out, "\nimport {",
+		"a greenfield provision must emit no import block")
+	assert.Contains(t, out, `resource "libvirt_domain" "vm_node_0"`)
+}
