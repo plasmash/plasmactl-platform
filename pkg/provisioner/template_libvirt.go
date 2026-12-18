@@ -69,6 +69,21 @@ variable "pool_name" {
   default     = "{{ if .Pool }}{{ .Pool }}{{ else }}{{ .EnvName }}{{ end }}"
 }
 
+# And the pool's TARGET DIRECTORY, which is a different fact from its name and
+# is here for a different reason: a libvirt volume is adopted by its KEY, and
+# for a dir pool the key is the file's absolute path. A name alone cannot build
+# one. platform.yaml's "region" carries it - the same overload "zone" already
+# carries the connection URI, and that file's own header says so in one line:
+# "region carries the storage pool directory on the host".
+#
+# Empty is allowed and means "no volume can be imported": the import blocks
+# below are guarded on it rather than rendered with a key of "/x.qcow2".
+variable "pool_path" {
+  description = "Target directory of that pool on the host, where its volumes live"
+  type        = string
+  default     = "{{ libvirtPoolPath .Region }}"
+}
+
 variable "base_image" {
   description = "Backing qcow2 every node's disk is an overlay on"
   type        = string
@@ -122,19 +137,52 @@ variable "serial_log_dir" {
 # renders nothing at all - the same shape as template_aws.go and
 # template_hetzner.go, where the range over an empty list is the condition.
 #
-# NOT imported, and said out loud rather than left to be discovered: each
-# node's two libvirt_volume and its libvirt_cloudinit_disk. A volume is
-# imported by its KEY - the file's path inside the pool - and nothing in the
-# node file carries that, the pool being named rather than created here. So
-# adoption covers the domain and an apply over a live node still meets its
-# volumes; obtaining those keys is its own work item, and deriving them would
-# be guessing at the hypervisor's storage layout.
+# The two VOLUMES are adopted as well, and their id is a different kind of
+# thing - established from the provider's own v0.9.9 source, not inferred:
+#
+#   VolumeResource.ImportState passes the id to BOTH path.Root("id") and
+#   path.Root("key"), and VolumeResource.Read then looks the volume up with
+#   StorageVolLookupByKey(model.Key). So the import id is the volume's KEY.
+#   The provider's own acceptance test agrees: ImportStateIdFunc reads the
+#   state's "key" attribute and hands that back as the id.
+#
+# For a dir pool the key IS the file's absolute path - measured on this
+# workstation's own qemu:///system, pool "default", type='dir': vol-key and
+# vol-path both answer /var/lib/libvirt/images/local-node-001.qcow2 for the
+# node's disk and ...-seed.iso for its seed. Hence var.pool_path, and hence
+# the guard: with no region declared there is no directory, no key can be
+# built, and nothing is emitted rather than something wrong.
+#
+# NOT imported, and the reason is the provider's and not ours:
+# libvirt_cloudinit_disk HAS NO IMPORTABLE IDENTITY. cloudinit_disk_resource.go
+# asserts only "var _ resource.Resource" - never ResourceWithImportState - and
+# the word ImportState does not occur in that file at all, so tofu answers
+# "Resource Import Not Implemented" for any import block aimed at it. What a
+# second provision therefore still does: re-render that ISO locally (its name
+# is a checksum of its content, so a byte-identical seed gets the same path)
+# and re-upload it into the seed volume. Harmless to the guest - the seed is
+# read once at first boot and instance-id is pinned to the name - but it is
+# the one rung of the chain that adoption cannot cover.
 {{- range $_, $existing := .ExistingNodes }}
+{{- $addr := printf "%s_%s_%d" ($.EnvName | replace "-" "_") ($existing.Pool | replace "-" "_") $existing.Index }}
+{{- $base := libvirtVolumeBase $.EnvName $existing.Pool $existing.Hostname $existing.Index }}
 
 import {
-  to = libvirt_domain.{{ $.EnvName | replace "-" "_" }}_{{ $existing.Pool | replace "-" "_" }}_{{ $existing.Index }}
+  to = libvirt_domain.{{ $addr }}
   id = "{{ $existing.ImportID }}"
 }
+{{- if $.Region }}
+
+import {
+  to = libvirt_volume.{{ $addr }}
+  id = "${var.pool_path}/{{ $base }}.qcow2"
+}
+
+import {
+  to = libvirt_volume.{{ $addr }}_seed
+  id = "${var.pool_path}/{{ $base }}-seed.iso"
+}
+{{- end }}
 {{- end }}
 
 {{- range $i, $pool := .Pools }}
@@ -167,6 +215,25 @@ resource "libvirt_volume" "{{ $id }}" {
     format = {
       type = "qcow2"
     }
+  }
+
+  # AN ADOPTED VOLUME IS DESCRIBED, NOT RECONCILED - and here that is not a
+  # preference, it is the only non-destructive option. Read in v0.9.9's
+  # volume_resource.go: Update() does nothing but
+  #
+  #   resp.Diagnostics.AddError("Update Not Supported",
+  #     "Storage volumes cannot be updated. All changes require replacement.")
+  #
+  # so EVERY difference on a volume is a replacement, i.e. a destroy of the
+  # running node's disk. And after an import the state is sparse - the
+  # provider's own acceptance test has to put capacity_unit, type,
+  # target.permissions and three more in ImportStateVerifyIgnore because they
+  # do not round-trip - so a freshly adopted volume differs from this config on
+  # fields nobody changed. Without ignore_changes the import would adopt the
+  # disk and then plan to delete it. On a CREATE the block does nothing: there
+  # is no prior state to compare against.
+  lifecycle {
+    ignore_changes = all
   }
 }
 
@@ -214,6 +281,16 @@ resource "libvirt_volume" "{{ $id }}_seed" {
     content = {
       url = "file://${libvirt_cloudinit_disk.{{ $id }}.path}"
     }
+  }
+
+  # The same reasoning as the disk above, and this one is sharper: "create" is
+  # write-only - readVolume never populates it - and it carries
+  # objectplanmodifier.RequiresReplace(). So on an adopted seed the config says
+  # create{...} while the state says null, which is a difference, which on this
+  # resource is a replacement. Ignoring it is what makes the import an adoption
+  # instead of a destroy-and-re-upload.
+  lifecycle {
+    ignore_changes = all
   }
 }
 

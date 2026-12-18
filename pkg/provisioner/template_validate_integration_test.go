@@ -175,6 +175,39 @@ func validateShapes() map[string]ProviderConfig {
 				{Pool: "control", Index: 1, ImportID: "55555555-5555-5555-5555-555555555555", Hostname: "vtest-control-002"},
 			},
 		},
+		// A hypervisor being RE-provisioned, which "adoption" above cannot
+		// stand in for: libvirt's volume import ids are built from the pool's
+		// target directory, and `region` there is "fr-par" rather than a path,
+		// so the branch that matters would render a key no volume can have.
+		// Here region is a real directory, so the three import blocks per node
+		// - the domain by uuid, the disk and the seed by their keys - are what
+		// the provider's own schema is asked to accept.
+		"hypervisor adoption": {
+			EnvName:           "vtest",
+			Zone:              "qemu+ssh://operator@203.0.113.9/system",
+			Region:            "/data/plasma/libvirt",
+			ProjectID:         "11111111-1111-1111-1111-111111111111",
+			Image:             "Ubuntu:22.04",
+			SSHKeyID:          "22222222-2222-2222-2222-222222222222",
+			Pool:              "plasma",
+			Interface:         "network:default",
+			ScalewayAccessKey: "SCWXXXXXXXXXXXXXXXXX",
+			ScalewaySecretKey: "33333333-3333-3333-3333-333333333333",
+			OVHClientID:       "cid",
+			OVHClientSecret:   "csec",
+			OVHEndpoint:       "ovh-eu",
+			APIToken:          "tok",
+			Pools: []PoolSpec{
+				{
+					Name: "node", Zones: []string{"z"}, Machine: "8c-24576m-128g", Count: 2,
+					MAC: "52:54:00:ab:cd:ef", IP: "203.0.113.42",
+				},
+			},
+			ExistingNodes: []ExistingNode{
+				{Pool: "node", Index: 0, ImportID: "44444444-4444-4444-4444-444444444444", Hostname: "vtest-node-001"},
+				{Pool: "node", Index: 1, ImportID: "55555555-5555-5555-5555-555555555555", Hostname: "vtest-node-002"},
+			},
+		},
 	}
 }
 

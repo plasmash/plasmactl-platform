@@ -177,6 +177,32 @@ func templateFuncMap() template.FuncMap {
 			}
 			return spec
 		},
+		// libvirtPoolPath normalises the storage pool's directory on the host,
+		// which platform.yaml carries in `region` - the same overload `zone`
+		// already carries the connection URI. A trailing slash is trimmed
+		// because the value is joined with a volume's filename to form that
+		// volume's KEY, and libvirt stores the key as a clean absolute path:
+		// ".../images//vm-node-001.qcow2" matches no volume, and an import id
+		// that matches nothing is only discovered at apply.
+		"libvirtPoolPath": func(dir string) string {
+			dir = strings.TrimSpace(dir)
+			for len(dir) > 1 && strings.HasSuffix(dir, "/") {
+				dir = strings.TrimSuffix(dir, "/")
+			}
+			return dir
+		},
+		// libvirtVolumeBase is the stem a node's volume files are named after:
+		// the domain's own name. The node file's hostname is preferred because
+		// that IS the domain's name; the generated form is the fallback for a
+		// node file that has not been through plasmactl-node yet, and it
+		// assumes the pool's index order matches its naming order - which is
+		// the same assumption the resource address already makes.
+		"libvirtVolumeBase": func(envName, pool, hostname string, index int) string {
+			if h := strings.TrimSpace(hostname); h != "" {
+				return h
+			}
+			return fmt.Sprintf("%s-%s-%03d", envName, pool, index+1)
+		},
 		// countExisting returns the number of ExistingNodes whose Pool == name.
 		// Used by template_ovh.go to compute fresh-create count per pool.
 		"countExisting": func(pool string, existing []ExistingNode) int {

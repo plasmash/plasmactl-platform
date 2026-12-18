@@ -317,3 +317,160 @@ func TestLibvirtFirstProvisionEmitsNoImport(t *testing.T) {
 		"a greenfield provision must emit no import block")
 	assert.Contains(t, out, `resource "libvirt_domain" "vm_node_0"`)
 }
+
+// The two volumes are adopted too, and their import id is NOT the domain's
+// kind of id. Established from dmacvicar/libvirt v0.9.9's own source:
+// VolumeResource.ImportState passes the id to path.Root("id") AND
+// path.Root("key"), and Read() resolves it with StorageVolLookupByKey, so the
+// id is the volume's KEY. For a dir pool the key is the file's absolute path -
+// measured on this workstation's qemu:///system, where vol-key and vol-path
+// both answer /var/lib/libvirt/images/local-node-001.qcow2.
+//
+// The directory comes from platform.yaml's `region`, the same overload `zone`
+// already carries the connection URI, and reaches the template as
+// ProviderConfig.Region. It is a variable of its own rather than folded into
+// pool_name: a pool's NAME and its TARGET DIRECTORY are different facts and
+// both are needed - the name to create a volume, the path to adopt one.
+func TestLibvirtImportsExistingVolumes(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName:   "vm",
+		Region:    "/data/plasma/libvirt",
+		Pool:      "plasma",
+		Interface: "network:default",
+		Pools: []PoolSpec{{
+			Name: "node", Machine: "8c-24576m-128g", Count: 2,
+			MAC: "52:54:00:ab:cd:ef", IP: "192.168.122.10",
+		}},
+		ExistingNodes: []ExistingNode{
+			{Pool: "node", Index: 0, ImportID: "44444444-4444-4444-4444-444444444444", Hostname: "vm-node-001"},
+			{Pool: "node", Index: 1, ImportID: "55555555-5555-5555-5555-555555555555", Hostname: "vm-node-002"},
+		},
+	})
+	require.NoError(t, err)
+
+	// The pool's directory is declared once, as its own variable, beside the
+	// name rather than instead of it.
+	assert.Contains(t, out, `variable "pool_path"`)
+	assert.Contains(t, out, `default     = "/data/plasma/libvirt"`)
+	assert.Contains(t, out, `variable "pool_name"`)
+	assert.Contains(t, out, `default     = "plasma"`)
+
+	// Three resources adopted per node, not one.
+	assert.Equal(t, 6, strings.Count(out, "\nimport {"),
+		"domain plus two volumes for each of the two nodes")
+
+	for _, want := range []string{
+		"to = libvirt_volume.vm_node_0\n  id = \"${var.pool_path}/vm-node-001.qcow2\"",
+		"to = libvirt_volume.vm_node_0_seed\n  id = \"${var.pool_path}/vm-node-001-seed.iso\"",
+		"to = libvirt_volume.vm_node_1\n  id = \"${var.pool_path}/vm-node-002.qcow2\"",
+		"to = libvirt_volume.vm_node_1_seed\n  id = \"${var.pool_path}/vm-node-002-seed.iso\"",
+	} {
+		assert.Contains(t, out, want)
+	}
+
+	// Every import target must be an address the template declares, or tofu
+	// answers "Configuration for import target does not exist".
+	for _, decl := range []string{
+		`resource "libvirt_volume" "vm_node_0"`,
+		`resource "libvirt_volume" "vm_node_0_seed"`,
+		`resource "libvirt_volume" "vm_node_1"`,
+		`resource "libvirt_volume" "vm_node_1_seed"`,
+	} {
+		assert.Contains(t, out, decl)
+	}
+
+	// libvirt_cloudinit_disk has NO importable identity in v0.9.9 - its
+	// resource asserts only resource.Resource, never ResourceWithImportState -
+	// so an import block aimed at it would be refused outright.
+	assert.NotContains(t, out, "to = libvirt_cloudinit_disk.")
+}
+
+// An adopted volume must never be reconciled, and that is forced rather than
+// chosen: VolumeResource.Update() only ever returns "Storage volumes cannot be
+// updated. All changes require replacement.", so any difference on a volume is
+// a destroy of the running node's disk. The provider's own acceptance test has
+// to ignore capacity_unit, type and four more on import because they do not
+// round-trip, so a freshly adopted volume differs on fields nobody touched.
+func TestLibvirtVolumesAreDescribedNotReconciled(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "vm",
+		Region:  "/data/plasma/libvirt",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 2, strings.Count(out, "ignore_changes = all"),
+		"the disk and the seed each freeze, and nothing else does")
+
+	// The domain is NOT frozen: growing a node is a legitimate redefine and
+	// reconciling it in place is the whole point of re-provisioning.
+	domain := out[strings.Index(out, `resource "libvirt_domain"`):]
+	assert.NotContains(t, domain, "ignore_changes",
+		"a domain is reconciled, only its volumes are described")
+}
+
+// With no region there is no directory, so no volume key can be built. The
+// domain is still adopted - its id needs nothing but the uuid - and nothing is
+// emitted for the volumes rather than a key of "/vm-node-001.qcow2", which
+// would match no volume and only fail at apply.
+func TestLibvirtNoRegionImportsTheDomainAlone(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "vm",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+		ExistingNodes: []ExistingNode{
+			{Pool: "node", Index: 0, ImportID: "44444444-4444-4444-4444-444444444444", Hostname: "vm-node-001"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(out, "\nimport {"))
+	assert.Contains(t, out, "to = libvirt_domain.vm_node_0")
+	assert.NotContains(t, out, "to = libvirt_volume.")
+	assert.Contains(t, out, `default     = ""`, "pool_path renders empty rather than absent")
+}
+
+// A trailing slash on the region would make the key ".../images//x.qcow2",
+// which matches no volume - libvirt stores the key as a clean absolute path.
+// Trimmed where the default is rendered, so the import ids below cannot carry
+// it however the platform spells the directory.
+func TestLibvirtPoolPathIsNormalised(t *testing.T) {
+	for _, declared := range []string{"/data/plasma/libvirt/", "/data/plasma/libvirt//", " /data/plasma/libvirt "} {
+		out, err := renderOnly("libvirt", ProviderConfig{
+			EnvName: "vm",
+			Region:  declared,
+			Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+		})
+		require.NoError(t, err)
+		assert.Contains(t, out, `default     = "/data/plasma/libvirt"`,
+			"region %q must normalise", declared)
+	}
+}
+
+// The volume files are named after the DOMAIN, and a node file's hostname is
+// that name. The generated form is only the fallback, for a node file that has
+// not been through plasmactl-node: ExistingNode.Index is positional by sorted
+// server id, so with more than one node in a pool it need not agree with the
+// -001/-002 order, and the hostname is the fact that does.
+func TestLibvirtVolumeImportPrefersTheHostname(t *testing.T) {
+	withHost, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "vm",
+		Region:  "/data/plasma/libvirt",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+		ExistingNodes: []ExistingNode{
+			{Pool: "node", Index: 0, ImportID: "4444", Hostname: "renamed-by-hand"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, withHost, `id = "${var.pool_path}/renamed-by-hand.qcow2"`)
+	assert.Contains(t, withHost, `id = "${var.pool_path}/renamed-by-hand-seed.iso"`)
+
+	noHost, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "vm",
+		Region:  "/data/plasma/libvirt",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+		ExistingNodes: []ExistingNode{
+			{Pool: "node", Index: 0, ImportID: "4444"},
+		},
+	})
+	require.NoError(t, err)
+	assert.Contains(t, noHost, `id = "${var.pool_path}/vm-node-001.qcow2"`,
+		"the fallback is the name the template itself gives the resource")
+}
