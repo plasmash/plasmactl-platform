@@ -72,9 +72,21 @@ func ScaffoldPlatform(opts ScaffoldOptions) (*schema.Platform, error) {
 	platform := schema.NewPlatform(opts.Name, opts.MetalProvider, opts.DNSProvider, opts.Domain)
 
 	switch opts.MetalProvider {
-	case "scaleway":
+	case "scaleway", "scaleway_dedibox":
 		platform.Infrastructure.API = schema.APIConfig{
 			URI:       "https://api.online.net/api/v1/",
+			AccessKey: "{{ .keyring.scaleway_access_key }}",
+			SecretKey: "{{ .keyring.scaleway_secret_key }}",
+		}
+		if opts.Zone == "" {
+			platform.Infrastructure.Zone = "fr-par-2"
+		}
+	case "scaleway_elastic_metal":
+		// Elastic Metal is driven by Terraform (scaleway_baremetal_*), unlike
+		// Dedibox which has no Terraform resources and goes through the SDK.
+		// Same IAM credentials either way; no online.net URI, which belongs
+		// to the Dedibox API only.
+		platform.Infrastructure.API = schema.APIConfig{
 			AccessKey: "{{ .keyring.scaleway_access_key }}",
 			SecretKey: "{{ .keyring.scaleway_secret_key }}",
 		}
@@ -253,4 +265,3 @@ func (c *Create) Execute() error {
 
 	return nil
 }
-

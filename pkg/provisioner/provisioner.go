@@ -42,6 +42,11 @@ type ServerOutput struct {
 	PublicIP   string `json:"public_ip"`
 	FailoverIP string `json:"failover_ip"`
 	PrivateIP  string `json:"private_ip"`
+	// PublicMAC and PrivateMAC are the two physical NICs of a bare-metal
+	// node. os_flatcar's networkd stack is keyed on them, so a provider that
+	// can report them must: a node file without them cannot build its VLAN.
+	// Providers with no physical NICs (cloud VMs) leave both empty.
+	PublicMAC  string `json:"public_mac"`
 	PrivateMAC string `json:"private_mac"`
 	ServerID   string `json:"server_id"`
 	Zone       string `json:"zone"`
@@ -58,6 +63,8 @@ type PoolSpec struct {
 	Zones   []string // zones co-located on these nodes
 	Machine string   // hardware identifier (provider-specific)
 	Count   int      // number of nodes
+	MAC     string   // declared NIC address, for providers that cannot assign one meaningfully
+	IP      string   // declared address, for providers that cannot discover one
 }
 
 // ExistingNode represents a previously provisioned node for TF import.
@@ -95,6 +102,18 @@ type ProviderConfig struct {
 	ScalewayAccessKey string
 	ScalewaySecretKey string
 	// ScalewayProjectID reuses the existing ProjectID field.
+
+	// PrivateNetworkID attaches Elastic Metal servers to an existing VPC
+	// private network. Empty renders no private_network block: creating the
+	// network itself is platform-scoped and outlives any single pool, so
+	// adopting one is a different problem from adopting a server.
+	PrivateNetworkID string
+
+	// Hypervisor providers only. Pool is a storage pool the host already has;
+	// Interface is the bridge or libvirt network a domain's NIC attaches to.
+	// See schema.Infrastructure for why neither is created here.
+	Pool      string
+	Interface string
 }
 
 // providerTemplates maps provider names to their HCL templates
@@ -126,6 +145,64 @@ func templateFuncMap() template.FuncMap {
 			}
 			return s[len(s)-1]
 		},
+		// libvirtMachine reads a libvirt pool's `machine` string, which carries
+		// the size itself because libvirt has no catalogue to look an instance
+		// type up in. It reuses parseLibvirtMachine so the template and the
+		// validator cannot drift apart on the format.
+		//
+		// A malformed value renders zeros rather than failing: the template used
+		// to do its own splitList and `index $spec 1`, which PANICKED the
+		// renderer on any machine that was not <n>c-<n>m-<n>g - found by
+		// TestRenderedTemplatesAreBalanced, whose bare shape passes "m".
+		// validateLibvirt is what rejects it, naming the expected form.
+		// libvirtURIFor renders the connection URI the same way libvirtURI()
+		// computes it for the preflight, so the template and the validator
+		// cannot disagree about where the machine is built. The template used
+		// to hardcode qemu:///session while libvirtURI() read the zone, so a
+		// platform naming a remote host was planned against the local session
+		// and failed on /run/user/1000/libvirt/libvirt-sock.
+		"libvirtURIFor": func(zone string) string {
+			return libvirtURI(ProviderConfig{Zone: zone})
+		},
+		// libvirtInterface splits a platform's `interface` into a kind and a
+		// device, so the template can emit the right XML for a bridge or for
+		// a libvirt network without asking the hypervisor what it was given.
+		"libvirtInterface": func(s string) libvirtNIC {
+			return parseLibvirtInterface(s)
+		},
+		"libvirtMachine": func(s string) libvirtMachineSpec {
+			spec, err := parseLibvirtMachine(s)
+			if err != nil {
+				return libvirtMachineSpec{}
+			}
+			return spec
+		},
+		// libvirtPoolPath normalises the storage pool's directory on the host,
+		// which platform.yaml carries in `region` - the same overload `zone`
+		// already carries the connection URI. A trailing slash is trimmed
+		// because the value is joined with a volume's filename to form that
+		// volume's KEY, and libvirt stores the key as a clean absolute path:
+		// ".../images//vm-node-001.qcow2" matches no volume, and an import id
+		// that matches nothing is only discovered at apply.
+		"libvirtPoolPath": func(dir string) string {
+			dir = strings.TrimSpace(dir)
+			for len(dir) > 1 && strings.HasSuffix(dir, "/") {
+				dir = strings.TrimSuffix(dir, "/")
+			}
+			return dir
+		},
+		// libvirtVolumeBase is the stem a node's volume files are named after:
+		// the domain's own name. The node file's hostname is preferred because
+		// that IS the domain's name; the generated form is the fallback for a
+		// node file that has not been through plasmactl-node yet, and it
+		// assumes the pool's index order matches its naming order - which is
+		// the same assumption the resource address already makes.
+		"libvirtVolumeBase": func(envName, pool, hostname string, index int) string {
+			if h := strings.TrimSpace(hostname); h != "" {
+				return h
+			}
+			return fmt.Sprintf("%s-%s-%03d", envName, pool, index+1)
+		},
 		// countExisting returns the number of ExistingNodes whose Pool == name.
 		// Used by template_ovh.go to compute fresh-create count per pool.
 		"countExisting": func(pool string, existing []ExistingNode) int {
@@ -136,6 +213,34 @@ func templateFuncMap() template.FuncMap {
 				}
 			}
 			return n
+		},
+		// emImportID builds the Elastic Metal import ID. The provider wants
+		// "{zone}/{uuid}"; node files carry the bare UUID in
+		// provider_metadata.server_id, but a zone-qualified value is passed
+		// through untouched so a hand-written node file also works.
+		"emImportID": func(zone, id string) string {
+			if strings.Contains(id, "/") {
+				return id
+			}
+			return zone + "/" + id
+		},
+		// emImageIsID reports whether Image is an OS UUID rather than a
+		// "Name:version" pair. Both forms are accepted in platform.yaml:
+		// infrastructure.image is a free string shared with other providers.
+		"emImageIsID": func(image string) bool {
+			return !strings.Contains(image, ":")
+		},
+		"emImageName": func(image string) string {
+			if i := strings.Index(image, ":"); i >= 0 {
+				return image[:i]
+			}
+			return image
+		},
+		"emImageVersion": func(image string) string {
+			if i := strings.Index(image, ":"); i >= 0 {
+				return image[i+1:]
+			}
+			return ""
 		},
 		// poolMachine returns pool.Machine for the pool whose Name matches.
 		// Used by template_ovh.go to look up Machine for an adopted output entry

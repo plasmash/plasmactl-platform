@@ -28,6 +28,35 @@ type Infrastructure struct {
 	Image         string    `yaml:"image,omitempty"           json:"image,omitempty"`
 	SSHKeyID      string    `yaml:"ssh_key_id,omitempty"      json:"ssh_key_id,omitempty"`
 	PrivateVLANID int       `yaml:"private_vlan_id,omitempty" json:"private_vlan_id,omitempty"`
+
+	// Hypervisor providers only - libvirt today. A cloud provider resolves a
+	// catalogue and discovers an address; a hypervisor has neither, so the
+	// host's own facts are declared here instead of guessed.
+	//
+	// Pool is the name of a storage pool the HOST already has. It is
+	// deliberately not created by the provisioner: a pool belongs to the
+	// machine, outlives any pool of nodes, and rendering it beside them is
+	// what left an orphan behind every failed apply - the engine wipes its
+	// state before each run, and a pool has no import block the way a node
+	// does. Same reasoning template_elastic_metal.go gives for not rendering
+	// a VPC private network.
+	//
+	// Interface is what a domain's NIC attaches to, and it carries its KIND
+	// because a bridge and a libvirt network are not the same thing and a
+	// template cannot ask the hypervisor which it was handed:
+	//
+	//	bridge:br0        a bridge device on the host
+	//	network:default   a network libvirt manages
+	//	br0               a bare name means bridge, as before
+	//
+	// Same convention as a pool's `machine`, which carries its size because
+	// libvirt has no catalogue to look one up in.
+	//
+	// Empty falls back to user-mode networking, which reaches only the host it
+	// runs on - there is no shape to deploy onto there, it exists so a
+	// platform declaring nothing still renders.
+	Pool      string `yaml:"pool,omitempty"      json:"pool,omitempty"`
+	Interface string `yaml:"interface,omitempty" json:"interface,omitempty"`
 }
 
 // DNSConfig defines DNS provider configuration
@@ -92,6 +121,18 @@ type Pool struct {
 	Zones   []string `yaml:"zones"   json:"zones"`
 	Machine string   `yaml:"machine" json:"machine"`
 	Count   int      `yaml:"count"   json:"count"`
+
+	// MAC and IP are declared rather than discovered, for providers that
+	// cannot discover them. On libvirt a domain with a static address set by
+	// its ignition or cloud-init has no DHCP lease, so nothing can report its
+	// address - and a failover IP is bound to a MAC by the metal provider
+	// before the domain exists, so the MAC has to be a declaration too.
+	//
+	// They describe ONE machine, so they only make sense with count: 1. A
+	// pool of several nodes needs one node file each, which is what node:add
+	// writes and what adoption then reads.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty"`
+	IP  string `yaml:"ip,omitempty"  json:"ip,omitempty"`
 }
 
 // PlatformDefaults defines default values for nodes
