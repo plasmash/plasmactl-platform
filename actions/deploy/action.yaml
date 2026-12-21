@@ -58,6 +58,11 @@ runtime:
       GROUP_ID: "{{ .current_gid }}"
       USER_NAME: plasma
   command:
+    # tini as PID 1, python as its child. See the Dockerfile for why: a PID 1
+    # that reaps nothing accumulated 18 654 zombie ssh processes in one deploy.
+    # The `--` ends tini's own options and starts the command it supervises.
+    - /sbin/tini
+    - --
     - python
     - -B
     - /action/action.py
