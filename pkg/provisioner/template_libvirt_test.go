@@ -94,13 +94,15 @@ func TestLibvirtIgnitionTakesNoPool(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// The RESOURCE, not the word: the comments above it still name cloudinit
-	// to record why it went, and an assertion that cannot tell a declaration
-	// from an explanation fails on its own documentation.
+	// The RESOURCES, not the word: the comments still name both to record why
+	// they went, and an assertion that cannot tell a declaration from an
+	// explanation fails on its own documentation.
 	assert.NotContains(t, out, `resource "libvirt_cloudinit_disk"`,
 		"Flatcar carries no cloud-init, so nothing here may render a NoCloud seed")
 	assert.Contains(t, out, `version = "3.4.0"`,
 		"the Ignition spec version Flatcar stable consumes")
+	assert.Contains(t, out, `name = "opt/org.flatcar-linux/config"`,
+		"the fw_cfg key Flatcar reads its Ignition from")
 
 	block := out[strings.Index(out, `resource "libvirt_ignition"`):]
 	block = block[:strings.Index(block, "\n}\n")]
@@ -169,14 +171,30 @@ func TestLibvirtApplyTimeFindingsStayFixed(t *testing.T) {
 	// resource itself, whose path is local to whoever runs tofu and invisible
 	// to a remote hypervisor.
 	assert.Contains(t, out, "file = libvirt_volume.t_node_0.path")
+	// NOT through qemu_commandline. A file named only there is outside the
+	// private mount namespace libvirt starts qemu in, so the domain fails with
+	//   can't load ...: Failed to open file: Permission denied
+	// even at 0644 on a host running neither SELinux nor AppArmor. Measured
+	// 2026-12-21 on the Dedibox, twice - once at 0600 and once at 0644.
+	// The ASSIGNMENT, not the word: the comment above it names
+	// qemu_commandline to record why that route went.
+	assert.NotContains(t, out, "qemu_commandline = {",
+		"libvirt must know the configuration, so it goes through sysinfo")
+	assert.Contains(t, out, "sys_info = [",
+		"libvirt must know the file, so it reaches qemu through sysinfo")
+	assert.Contains(t, out, "file = libvirt_volume.t_node_0_seed.path",
+		"the UPLOADED volume, whose path exists on the hypervisor")
+	// And a FILE, not an inline value. libvirt renders an inline value as
+	// "-fw_cfg name=...,string=<blob>" and qemu splits that blob on its
+	// commas, of which JSON has many:
+	//   Invalid parameter '"passwd":{"users":[{"name":"core"'
+	// Measured 2026-12-21 on the Dedibox.
+	assert.Contains(t, out, `value = ""`,
+		"an inline value cannot carry JSON through qemu's option parser")
 	assert.Contains(t, out, `url = "file://${libvirt_ignition.t_node_0.path}"`,
 		"the configuration reaches a remote pool only by being uploaded")
-	assert.Contains(t, out, `{ value = "-fw_cfg" }`)
-	assert.Contains(t, out,
-		`name=opt/org.flatcar-linux/config,file=${libvirt_volume.t_node_0_seed.path}`,
-		"Flatcar reads its Ignition from this exact fw_cfg name, on the hypervisor")
-	assert.NotContains(t, out, "libvirt_ignition.t_node_0.path}\"\n        target",
-		"the ignition resource is never attached as a device")
+	assert.Contains(t, out, `mode = "0644"`,
+		"the storage API creates a volume root:root 0600, and qemu is not root")
 }
 
 // The shape the architecture asks for: a named interface, a declared MAC, a
@@ -374,7 +392,8 @@ func TestLibvirtImportsExistingVolumes(t *testing.T) {
 	assert.Contains(t, out, `variable "pool_name"`)
 	assert.Contains(t, out, `default     = "plasma"`)
 
-	// Three resources adopted per node, not one.
+	// Two resources adopted per node, not three: the configuration is inline
+	// in sysinfo now, so there is no second volume to adopt.
 	assert.Equal(t, 6, strings.Count(out, "\nimport {"),
 		"domain plus two volumes for each of the two nodes")
 
@@ -418,7 +437,7 @@ func TestLibvirtVolumesAreDescribedNotReconciled(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, 2, strings.Count(out, "ignore_changes = all"),
-		"the disk and the seed each freeze, and nothing else does")
+		"the disk and the configuration each freeze, and nothing else does")
 
 	// The domain is NOT frozen: growing a node is a legitimate redefine and
 	// reconciling it in place is the whole point of re-provisioning.

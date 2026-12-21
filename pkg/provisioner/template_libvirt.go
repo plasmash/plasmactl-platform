@@ -149,9 +149,9 @@ variable "serial_log_dir" {
 # For a dir pool the key IS the file's absolute path - measured on this
 # workstation's own qemu:///system, pool "default", type='dir': vol-key and
 # vol-path both answer /var/lib/libvirt/images/local-node-001.qcow2 for the
-# node's disk and ...-seed.iso for its seed. Hence var.pool_path, and hence
-# the guard: with no region declared there is no directory, no key can be
-# built, and nothing is emitted rather than something wrong.
+# node's disk. Hence var.pool_path, and hence the guard: with no region
+# declared there is no directory, no key can be built, and nothing is emitted
+# rather than something wrong.
 #
 # NOT imported, and the reason is the provider's and not ours: libvirt_ignition
 # HAS NO IMPORTABLE IDENTITY, exactly as libvirt_cloudinit_disk had none before
@@ -159,9 +159,9 @@ variable "serial_log_dir" {
 # "Resource Import Not Implemented" for any import block aimed at one. What a
 # second provision therefore still does: re-render the configuration locally
 # (its name is a checksum of its content, so a byte-identical one gets the same
-# path) and re-upload it into the volume above. Harmless to the guest - Ignition
-# runs once, on first boot, and never again on a provisioned disk - but it is
-# the one rung of the chain that adoption cannot cover.
+# path) and re-upload it into the volume. Harmless to the guest - Ignition runs
+# once, on first boot, and never again on a provisioned disk - but it is the
+# one rung of the chain that adoption cannot cover.
 {{- range $_, $existing := .ExistingNodes }}
 {{- $addr := printf "%s_%s_%d" ($.EnvName | replace "-" "_") ($existing.Pool | replace "-" "_") $existing.Index }}
 {{- $base := libvirtVolumeBase $.EnvName $existing.Pool $existing.Hostname $existing.Index }}
@@ -236,19 +236,19 @@ resource "libvirt_volume" "{{ $id }}" {
   }
 }
 
-# IGNITION, not cloud-init. A Plasma node runs Flatcar, and Flatcar carries no
-# cloud-init at all: it dropped coreos-cloudinit years ago and reads only an
-# Ignition configuration. A NoCloud seed handed to it is not an error that
-# shows - the guest simply boots with no key, no hostname and nothing in the
-# console to say why, which is the same shape as a deploy reporting failed=0
-# on work it did not do.
+# The Ignition configuration, as a file. Inline in sysinfo was tried first and
+# qemu rejected it: libvirt renders an inline value as
+# "-fw_cfg name=...,string=<blob>", and qemu's option parser splits that blob
+# on its COMMAS, of which JSON has many: qemu answered "Invalid parameter" and
+# quoted back the fragment between the first two commas of the passwd section,
+# which it had taken for an option of its own. So an inline value is only safe
+# for a blob with no comma in it - and a file has no
+# such problem, and libvirt still knows about it, which is the whole point.
 #
-# Version 3.4.0 is what Flatcar stable consumes. The user is core: it exists
-# on every Flatcar image, and Ignition's passwd.users entry augments it rather
-# than creating a second account for the same purpose.
-#
-# No pool here, unlike libvirt_volume: v0.9.9's ignition resource takes a name
-# and content and exposes the file's location as a read-only path attribute.
+# v0.9.9's ignition resource takes a name and content and exposes the file's
+# location as a read-only path attribute - no pool, exactly as cloudinit_disk
+# had none, and assigning one is what tofu validate rejected as "Unsupported
+# argument".
 resource "libvirt_ignition" "{{ $id }}" {
   name = "{{ $name }}-ignition.json"
 
@@ -271,8 +271,8 @@ resource "libvirt_ignition" "{{ $id }}" {
   })
 }
 
-# The configuration has to be UPLOADED, and that is the whole reason this
-# volume exists - measured 2026-12-10 against a hypervisor over qemu+ssh.
+# And it has to be UPLOADED, which is the whole reason this volume exists -
+# measured 2026-12-10 against a hypervisor over qemu+ssh.
 #
 # Both libvirt_ignition and libvirt_cloudinit_disk write their file into the
 # provider's own temp directory on the machine running tofu and hand back a
@@ -281,14 +281,10 @@ resource "libvirt_ignition" "{{ $id }}" {
 # to write into, so neither can deliver a configuration to a host that is not
 # this one.
 #
-# libvirt_volume can: create.content takes a URL, a file:// one is read
-# locally and streamed into the REMOTE pool. Verified byte for byte - the
-# 43008-byte ISO arrived at 43008 bytes on the host. No capacity here: it is
-# computed from what is uploaded.
-#
-# And an uploaded volume has a path ON THE HYPERVISOR, which is what fw_cfg
-# below needs: the domain reads the file through qemu, on the far side, so a
-# local path would be as useless there as it was to the provider.
+# libvirt_volume can: create.content takes a URL, a file:// one is read locally
+# and streamed into the REMOTE pool. Verified byte for byte - the 43008-byte
+# ISO arrived at 43008 bytes on the host. No capacity here: it is computed from
+# what is uploaded.
 resource "libvirt_volume" "{{ $id }}_seed" {
   name = "{{ $name }}-ignition.json"
   pool = var.pool_name
@@ -298,12 +294,26 @@ resource "libvirt_volume" "{{ $id }}_seed" {
     }
   }
 
-  # The same reasoning as the disk above, and this one is sharper: "create" is
-  # write-only - readVolume never populates it - and it carries
-  # objectplanmodifier.RequiresReplace(). So on an adopted seed the config says
-  # create{...} while the state says null, which is a difference, which on this
-  # resource is a replacement. Ignoring it is what makes the import an adoption
-  # instead of a destroy-and-re-upload.
+  # The storage API creates a volume root:root 0600, and the qemu process does
+  # not run as root. libvirt relabels the files it knows a domain uses - the
+  # node's disk comes out owned by libvirt-qemu for exactly that reason - but
+  # it is not worth depending on that for a file reached a different way.
+  #
+  # 0644 and not an owner: the owner would have to be this hypervisor's own
+  # libvirt-qemu uid, which is not a fact this template can know. The content
+  # is an ssh PUBLIC key and a hostname, so there is nothing here to protect -
+  # if a secret ever goes into this file, this line has to be revisited.
+  target = {
+    permissions = {
+      mode = "0644"
+    }
+  }
+
+  # The same reasoning as the disk: "create" is write-only - readVolume never
+  # populates it - and it carries objectplanmodifier.RequiresReplace(). So on
+  # an adopted volume the config says create{...} while the state says null,
+  # which is a difference, which on this resource is a replacement. Ignoring it
+  # is what makes the import an adoption instead of a destroy-and-re-upload.
   lifecycle {
     ignore_changes = all
   }
@@ -447,26 +457,52 @@ resource "libvirt_domain" "{{ $id }}" {
     }
   }
 
-  # How the Ignition configuration actually reaches the guest. Flatcar's qemu
-  # image reads it from the firmware configuration device under this exact
-  # name, so the file is opened by QEMU on the HYPERVISOR - which is why the
-  # volume above had to be uploaded there and why its path, not the provider's
-  # local one, is what goes here.
+  # IGNITION, and how it reaches the guest. A Plasma node runs Flatcar, and
+  # Flatcar carries no cloud-init at all: it dropped coreos-cloudinit years ago
+  # and reads only an Ignition configuration. A NoCloud seed handed to it is
+  # not an error that shows - the guest simply boots with no key, no hostname
+  # and nothing in the console to say why, which is the same shape as a deploy
+  # reporting failed=0 on work it did not do. Measured 2026-12-21: the guest on
+  # the Dedibox was Debian 12, because that is the only thing a cloud-init seed
+  # could boot.
   #
-  # Two separate args and not one string: the provider's own schema says each
-  # item is "one QEMU command-line argument token rather than a shell-joined
-  # string", so "-fw_cfg name=..." as a single value arrives as one token and
-  # qemu rejects it.
+  # Through libvirt's own sysinfo, and NOT through qemu_commandline, which is
+  # where this went first and cost an apply to learn:
   #
-  # This is also why the seed is no longer a vdb disk: fw_cfg replaces it, and
-  # a disk carrying a configuration nothing reads is a disk that only confuses
-  # whoever looks at the domain next.
-  qemu_commandline = {
-    args = [
-      { value = "-fw_cfg" },
-      { value = "name=opt/org.flatcar-linux/config,file=${libvirt_volume.{{ $id }}_seed.path}" },
-    ]
-  }
+  #   qemu-system-x86_64: -fw_cfg name=opt/org.flatcar-linux/config,file=...:
+  #   can't load ...: Failed to open file: Permission denied
+  #
+  # The file was 0644 and the path traversable, this host runs neither SELinux
+  # nor AppArmor, and the node's own disk at the same path opened fine. What
+  # differs is that libvirt starts qemu in a private MOUNT NAMESPACE holding
+  # only the paths libvirt knows a domain uses: a file named inside
+  # qemu_commandline is not one of them, so it is not absent by permission but
+  # absent outright. That is exactly what the provider's schema points at when
+  # it links qemu-passthrough-security.
+  #
+  # sysinfo is the supported door: libvirt writes the blob itself, puts it in
+  # that namespace and labels it. The value is INLINE, so there is no file to
+  # upload into the pool, nothing to import, and no mode to get right - three
+  # moving parts the fw_cfg route needed and this one does not.
+  #
+  # Version 3.4.0 is what Flatcar stable consumes. The user is core: it exists
+  # on every Flatcar image, and Ignition's passwd.users entry augments it
+  # rather than creating a second account for the same purpose.
+  sys_info = [
+    {
+      fw_cfg = {
+        entry = [
+          {
+            name = "opt/org.flatcar-linux/config"
+            file = libvirt_volume.{{ $id }}_seed.path
+            # Required by the provider's schema even with a file; libvirt reads
+            # the file and an empty element carries nothing of its own.
+            value = ""
+          },
+        ]
+      }
+    },
+  ]
 }
 {{- end }}
 {{- end }}
