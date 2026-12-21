@@ -110,6 +110,48 @@ func TestLibvirtIgnitionTakesNoPool(t *testing.T) {
 		"the ignition resource has no pool argument in v0.9.9")
 }
 
+// Flatcar ships no Python and has no package manager to add one, and every
+// Ansible module is Python: without an interpreter the first play dies at
+// platform.builders.state, a custom module that runs ON the node. So the
+// Ignition has to bring one, and it has to land where the platform looks -
+// ansible_python_interpreter resolves to python_binaries ~ "/python", and
+// python_binaries is /opt/bin.
+//
+// The pin is the same one foundation/services/os_flatcar/defaults/main.yaml
+// carries for the metal path. This test is what notices if only one of the two
+// ever moves.
+func TestLibvirtIgnitionBringsAPython(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "t",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, out, "PYPY_RELEASE=7.3.9")
+	assert.Contains(t, out,
+		"PYPY_DOWNLOAD_CHECKSUM=46818cb3d74b96b34787548343d266e2562b531ddbaf330383ba930ff1930ed5",
+		"an unverified download is not a bootstrap")
+	assert.Contains(t, out, "PYTHON_BIN=/opt/bin",
+		"where ansible_python_interpreter looks")
+	assert.Contains(t, out, `path      = "/opt/bootstrap-python"`)
+	assert.Contains(t, out, `ExecStart=/opt/bootstrap-python`)
+
+	// Ignition writes files and declares units; it runs no commands. The unit
+	// is what runs this, and it needs the network to be up first.
+	assert.Contains(t, out, "After=network-online.target")
+	assert.Contains(t, out, "ConditionPathExists=!/opt/bin/python",
+		"a reboot must not re-download it")
+	assert.Contains(t, out, `name     = "plasma-python.service"`)
+	assert.Contains(t, out, "enabled  = true",
+		"a unit nobody enables never runs")
+
+	// No backtick anywhere in the script: the template lives in a Go raw string
+	// literal, which a backtick terminates. This cost one build.
+	block := out[strings.Index(out, "python_bootstrap = "):]
+	block = block[:strings.Index(block, "EOT")]
+	assert.NotContains(t, block, "\x60", "a backtick would close the Go raw literal")
+}
+
 // os.boot_devices is an Attributes List whose element has a required dev, not
 // a list of strings. boot_devices = ["hd"] was rejected as "Incorrect
 // attribute value type".

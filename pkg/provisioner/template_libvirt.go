@@ -117,6 +117,97 @@ variable "serial_log_dir" {
   default     = "/var/log/libvirt/qemu"
 }
 
+# --- The Python a Plasma deploy cannot do without ---
+#
+# Flatcar ships NO Python, and having no package manager it cannot be handed one
+# the usual way. Every Ansible module is Python, and the very first thing a
+# deploy does is platform.builders.state, a custom module that runs ON the node
+# and computes the build state of every component - so without an interpreter
+# the first play dies at the first builder:
+#
+#   [WARNING]: No python interpreters found for host vm-node-001
+#   The module failed to execute correctly, you probably need to set the
+#   interpreter ... ran out of hosts!
+#
+# Measured 2026-12-21 against a freshly provisioned guest, after the connection
+# itself had succeeded - ok=4, changed=2, unreachable=0, failed=1.
+#
+# It goes HERE, in the provisioning action, and deliberately not in a play. A
+# node created from an image is configured by its Ignition, which runs once at
+# first boot and before anything can be talked to; a play cannot act earlier
+# than the thing it needs. The metal path answers the same question inside
+# os_flatcar's Butane, which is rendered by Ansible because there a rescue
+# system - an ordinary Linux, with a Python - is already up to run it.
+#
+# The two therefore carry the SAME pin, in two places, on purpose: the pypy
+# release, its checksum and the two paths below are the values
+# foundation/services/os_flatcar/defaults/main.yaml declares as
+# os_flatcar_pypy_release, os_flatcar_pypy_checksum, os_flatcar_pypy_home and
+# os_flatcar_python_binaries. Move one and move the other.
+#
+# /opt/bin is where it lands because that is where the platform looks:
+# ansible_python_interpreter resolves to python_binaries ~ "/python", and
+# python_binaries is /opt/bin.
+locals {
+  python_bootstrap = <<-EOT
+    #!/bin/bash
+    set -euo pipefail
+
+    PYTHON_RELEASE=3.9
+    PYTHON_BIN=/opt/bin
+    PYPY_RELEASE=7.3.9
+    PYPY_DOWNLOAD_CHECKSUM=46818cb3d74b96b34787548343d266e2562b531ddbaf330383ba930ff1930ed5
+    PYPY_HOME=/opt/pypy
+
+    PYPY_FILENAME="pypy$PYTHON_RELEASE-v$PYPY_RELEASE-linux64"
+    PYPY_ARCHIVE_FILE="$PYPY_FILENAME.tar"
+    PYPY_COMPRESSED_FILE="$PYPY_ARCHIVE_FILE.bz2"
+    PYPY_DOWNLOAD="https://downloads.python.org/pypy/$PYPY_COMPRESSED_FILE"
+
+    mkdir -p "$PYTHON_BIN"
+    cd "$(dirname "$PYPY_HOME")"
+
+    wget -q "$PYPY_DOWNLOAD"
+    echo "$PYPY_DOWNLOAD_CHECKSUM  $PYPY_COMPRESSED_FILE" | sha256sum -c -
+
+    bunzip2 "$PYPY_COMPRESSED_FILE"
+    tar -xf "$PYPY_ARCHIVE_FILE"
+    rm -f "$PYPY_ARCHIVE_FILE"
+    rm -rf "$PYPY_HOME"
+    mv "$PYPY_FILENAME" "$PYPY_HOME"
+
+    "$PYPY_HOME/bin/python3" -m ensurepip
+    "$PYPY_HOME/bin/python3" -m pip install --upgrade pip setuptools wheel "docker[tls]"
+
+    ln -sf "$PYPY_HOME/bin/python" "$PYTHON_BIN/python"
+    ln -sf "$PYPY_HOME/bin/pip" "$PYTHON_BIN/pip"
+    ln -sf "$PYPY_HOME/bin/wheel" "$PYTHON_BIN/wheel"
+  EOT
+
+  # A oneshot at boot, and not something Ignition does itself: Ignition writes
+  # files and declares units, it does not run commands, and this one needs the
+  # network. ConditionPathExists makes a reboot a no-op rather than a second
+  # download - the unit stays enabled, so a node that lost /opt/bin/python
+  # rebuilds it, which is the behaviour that costs nothing when it is not
+  # needed.
+  python_unit = <<-EOT
+    [Unit]
+    Description=Install the Python a Plasma deploy needs
+    After=network-online.target
+    Wants=network-online.target
+    ConditionPathExists=!/opt/bin/python
+
+    [Service]
+    Type=oneshot
+    RemainAfterExit=yes
+    ExecStart=/opt/bootstrap-python
+    TimeoutStartSec=900
+
+    [Install]
+    WantedBy=multi-user.target
+  EOT
+}
+
 # --- Import existing nodes: the domain's uuid is the adoption key ---
 #
 # Without this, a SECOND provision plans a CREATION for a domain that is
@@ -261,11 +352,26 @@ resource "libvirt_ignition" "{{ $id }}" {
       }]
     }
     storage = {
-      files = [{
-        path      = "/etc/hostname"
-        mode      = 420
-        overwrite = true
-        contents  = { source = "data:,{{ $name }}%0A" }
+      files = [
+        {
+          path      = "/etc/hostname"
+          mode      = 420
+          overwrite = true
+          contents  = { source = "data:,{{ $name }}%0A" }
+        },
+        {
+          path      = "/opt/bootstrap-python"
+          mode      = 493
+          overwrite = true
+          contents  = { source = "data:text/plain;base64,${base64encode(local.python_bootstrap)}" }
+        },
+      ]
+    }
+    systemd = {
+      units = [{
+        name     = "plasma-python.service"
+        enabled  = true
+        contents = local.python_unit
       }]
     }
   })
