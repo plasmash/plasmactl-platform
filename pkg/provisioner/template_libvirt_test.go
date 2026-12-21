@@ -80,21 +80,32 @@ func TestLibvirtMachineReachesTheRenderedHCL(t *testing.T) {
 	}
 }
 
-// cloudinit_disk lost its pool argument in v0.9.9 and keeps only name,
-// meta_data, user_data and network_config. Assigning a pool is what tofu
+// The ignition resource takes a name and content and nothing else in v0.9.9 -
+// no pool, exactly as cloudinit_disk had none. Assigning one is what tofu
 // validate rejected as "Unsupported argument"; this keeps it from coming back
 // without needing the provider downloaded.
-func TestLibvirtCloudinitDiskTakesNoPool(t *testing.T) {
+//
+// And cloud-init must stay gone: a Plasma node runs Flatcar, which reads only
+// Ignition, so a NoCloud seed would boot a guest with no key and say nothing.
+func TestLibvirtIgnitionTakesNoPool(t *testing.T) {
 	out, err := renderOnly("libvirt", ProviderConfig{
 		EnvName: "t",
 		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
 	})
 	require.NoError(t, err)
 
-	block := out[strings.Index(out, `resource "libvirt_cloudinit_disk"`):]
+	// The RESOURCE, not the word: the comments above it still name cloudinit
+	// to record why it went, and an assertion that cannot tell a declaration
+	// from an explanation fails on its own documentation.
+	assert.NotContains(t, out, `resource "libvirt_cloudinit_disk"`,
+		"Flatcar carries no cloud-init, so nothing here may render a NoCloud seed")
+	assert.Contains(t, out, `version = "3.4.0"`,
+		"the Ignition spec version Flatcar stable consumes")
+
+	block := out[strings.Index(out, `resource "libvirt_ignition"`):]
 	block = block[:strings.Index(block, "\n}\n")]
 	assert.NotContains(t, block, "pool =",
-		"cloudinit_disk has no pool argument in v0.9.9")
+		"the ignition resource has no pool argument in v0.9.9")
 }
 
 // os.boot_devices is an Attributes List whose element has a required dev, not
@@ -141,8 +152,11 @@ func TestLibvirtApplyTimeFindingsStayFixed(t *testing.T) {
 	assert.Equal(t, 3, strings.Count(out, `type = "qcow2"`),
 		"the volume, its backing store and the domain's disk driver each declare qcow2")
 	assert.Contains(t, out, `driver = { name = "qemu", type = "qcow2" }`)
-	assert.Contains(t, out, `driver   = { name = "qemu", type = "raw" }`,
-		"the seed is an ISO, so raw - declared rather than defaulted")
+	// The configuration is no longer a disk at all: fw_cfg replaces the vdb
+	// seed, so the domain carries ONE disk and a raw driver has nothing left
+	// to describe.
+	assert.NotContains(t, out, `driver   = { name = "qemu", type = "raw" }`,
+		"the seed is not a disk any more, so nothing declares a raw driver")
 
 	assert.Contains(t, out, "running     = true", "a domain nobody starts is not a node")
 	assert.Contains(t, out, "autostart   = true", "and it must come back after a host reboot")
@@ -150,14 +164,19 @@ func TestLibvirtApplyTimeFindingsStayFixed(t *testing.T) {
 	assert.Contains(t, out, "server_id   = libvirt_domain.t_node_0.uuid")
 	assert.NotContains(t, out, "server_id   = libvirt_domain.t_node_0.id")
 
-	// Disks are attached by path, and the seed by the UPLOADED volume rather
-	// than by the cloudinit_disk itself, whose path is local to whoever runs
-	// tofu and invisible to a remote hypervisor.
+	// The disk is attached by path, and the configuration reaches the guest
+	// through fw_cfg pointing at the UPLOADED volume - never at the ignition
+	// resource itself, whose path is local to whoever runs tofu and invisible
+	// to a remote hypervisor.
 	assert.Contains(t, out, "file = libvirt_volume.t_node_0.path")
-	assert.Contains(t, out, "file = libvirt_volume.t_node_0_seed.path")
-	assert.NotContains(t, out, "file = libvirt_cloudinit_disk.t_node_0.path")
-	assert.Contains(t, out, `url = "file://${libvirt_cloudinit_disk.t_node_0.path}"`,
-		"the seed reaches a remote pool only by being uploaded")
+	assert.Contains(t, out, `url = "file://${libvirt_ignition.t_node_0.path}"`,
+		"the configuration reaches a remote pool only by being uploaded")
+	assert.Contains(t, out, `{ value = "-fw_cfg" }`)
+	assert.Contains(t, out,
+		`name=opt/org.flatcar-linux/config,file=${libvirt_volume.t_node_0_seed.path}`,
+		"Flatcar reads its Ignition from this exact fw_cfg name, on the hypervisor")
+	assert.NotContains(t, out, "libvirt_ignition.t_node_0.path}\"\n        target",
+		"the ignition resource is never attached as a device")
 }
 
 // The shape the architecture asks for: a named interface, a declared MAC, a
@@ -361,9 +380,9 @@ func TestLibvirtImportsExistingVolumes(t *testing.T) {
 
 	for _, want := range []string{
 		"to = libvirt_volume.vm_node_0\n  id = \"${var.pool_path}/vm-node-001.qcow2\"",
-		"to = libvirt_volume.vm_node_0_seed\n  id = \"${var.pool_path}/vm-node-001-seed.iso\"",
+		"to = libvirt_volume.vm_node_0_seed\n  id = \"${var.pool_path}/vm-node-001-ignition.json\"",
 		"to = libvirt_volume.vm_node_1\n  id = \"${var.pool_path}/vm-node-002.qcow2\"",
-		"to = libvirt_volume.vm_node_1_seed\n  id = \"${var.pool_path}/vm-node-002-seed.iso\"",
+		"to = libvirt_volume.vm_node_1_seed\n  id = \"${var.pool_path}/vm-node-002-ignition.json\"",
 	} {
 		assert.Contains(t, out, want)
 	}
@@ -379,10 +398,10 @@ func TestLibvirtImportsExistingVolumes(t *testing.T) {
 		assert.Contains(t, out, decl)
 	}
 
-	// libvirt_cloudinit_disk has NO importable identity in v0.9.9 - its
+	// libvirt_ignition has NO importable identity in v0.9.9 - its
 	// resource asserts only resource.Resource, never ResourceWithImportState -
 	// so an import block aimed at it would be refused outright.
-	assert.NotContains(t, out, "to = libvirt_cloudinit_disk.")
+	assert.NotContains(t, out, "to = libvirt_ignition.")
 }
 
 // An adopted volume must never be reconciled, and that is forced rather than
@@ -460,7 +479,7 @@ func TestLibvirtVolumeImportPrefersTheHostname(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Contains(t, withHost, `id = "${var.pool_path}/renamed-by-hand.qcow2"`)
-	assert.Contains(t, withHost, `id = "${var.pool_path}/renamed-by-hand-seed.iso"`)
+	assert.Contains(t, withHost, `id = "${var.pool_path}/renamed-by-hand-ignition.json"`)
 
 	noHost, err := renderOnly("libvirt", ProviderConfig{
 		EnvName: "vm",

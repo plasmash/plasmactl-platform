@@ -153,15 +153,14 @@ variable "serial_log_dir" {
 # the guard: with no region declared there is no directory, no key can be
 # built, and nothing is emitted rather than something wrong.
 #
-# NOT imported, and the reason is the provider's and not ours:
-# libvirt_cloudinit_disk HAS NO IMPORTABLE IDENTITY. cloudinit_disk_resource.go
-# asserts only "var _ resource.Resource" - never ResourceWithImportState - and
-# the word ImportState does not occur in that file at all, so tofu answers
-# "Resource Import Not Implemented" for any import block aimed at it. What a
-# second provision therefore still does: re-render that ISO locally (its name
-# is a checksum of its content, so a byte-identical seed gets the same path)
-# and re-upload it into the seed volume. Harmless to the guest - the seed is
-# read once at first boot and instance-id is pinned to the name - but it is
+# NOT imported, and the reason is the provider's and not ours: libvirt_ignition
+# HAS NO IMPORTABLE IDENTITY, exactly as libvirt_cloudinit_disk had none before
+# it - neither resource asserts ResourceWithImportState, so tofu answers
+# "Resource Import Not Implemented" for any import block aimed at one. What a
+# second provision therefore still does: re-render the configuration locally
+# (its name is a checksum of its content, so a byte-identical one gets the same
+# path) and re-upload it into the volume above. Harmless to the guest - Ignition
+# runs once, on first boot, and never again on a provisioned disk - but it is
 # the one rung of the chain that adoption cannot cover.
 {{- range $_, $existing := .ExistingNodes }}
 {{- $addr := printf "%s_%s_%d" ($.EnvName | replace "-" "_") ($existing.Pool | replace "-" "_") $existing.Index }}
@@ -180,7 +179,7 @@ import {
 
 import {
   to = libvirt_volume.{{ $addr }}_seed
-  id = "${var.pool_path}/{{ $base }}-seed.iso"
+  id = "${var.pool_path}/{{ $base }}-ignition.json"
 }
 {{- end }}
 {{- end }}
@@ -237,49 +236,65 @@ resource "libvirt_volume" "{{ $id }}" {
   }
 }
 
-# No pool here, unlike libvirt_volume: v0.9.9's cloudinit_disk takes only
-# name, meta_data, user_data and network_config, and exposes the ISO's
-# location as a read-only path attribute. Earlier versions did take a pool,
-# and assigning one is what tofu validate rejected with "Unsupported
-# argument" - the one error no amount of reading the rendered HCL would
-# have shown.
-resource "libvirt_cloudinit_disk" "{{ $id }}" {
-  name = "{{ $name }}-seed.iso"
+# IGNITION, not cloud-init. A Plasma node runs Flatcar, and Flatcar carries no
+# cloud-init at all: it dropped coreos-cloudinit years ago and reads only an
+# Ignition configuration. A NoCloud seed handed to it is not an error that
+# shows - the guest simply boots with no key, no hostname and nothing in the
+# console to say why, which is the same shape as a deploy reporting failed=0
+# on work it did not do.
+#
+# Version 3.4.0 is what Flatcar stable consumes. The user is core: it exists
+# on every Flatcar image, and Ignition's passwd.users entry augments it rather
+# than creating a second account for the same purpose.
+#
+# No pool here, unlike libvirt_volume: v0.9.9's ignition resource takes a name
+# and content and exposes the file's location as a read-only path attribute.
+resource "libvirt_ignition" "{{ $id }}" {
+  name = "{{ $name }}-ignition.json"
 
-  # instance-id is pinned to the name rather than left to vary: cloud-init will
-  # not re-render a guest's network profile while the instance id is unchanged,
-  # which is what keeps a rebuilt domain from coming up with no address.
-  meta_data = yamlencode({
-    "instance-id"    = "{{ $name }}"
-    "local-hostname" = "{{ $name }}"
+  content = jsonencode({
+    ignition = { version = "3.4.0" }
+    passwd = {
+      users = [{
+        name              = "core"
+        sshAuthorizedKeys = [var.ssh_authorized_key]
+      }]
+    }
+    storage = {
+      files = [{
+        path      = "/etc/hostname"
+        mode      = 420
+        overwrite = true
+        contents  = { source = "data:,{{ $name }}%0A" }
+      }]
+    }
   })
-
-  user_data = "#cloud-config\n${yamlencode({
-    hostname            = "{{ $name }}"
-    ssh_authorized_keys = [var.ssh_authorized_key]
-  })}"
 }
 
-# The seed has to be UPLOADED, and that is the whole reason this volume
-# exists - measured 2026-12-10 against a hypervisor over qemu+ssh.
+# The configuration has to be UPLOADED, and that is the whole reason this
+# volume exists - measured 2026-12-10 against a hypervisor over qemu+ssh.
 #
-# cloudinit_disk writes its ISO into the provider's own temp directory on the
-# machine running tofu and hands back a LOCAL path, so a remote libvirt
-# answered "Cannot access storage file /home/.../cloudinit-<sum>.iso: No such
-# file or directory". It has no pool to write into, and libvirt_ignition has
-# exactly the same shape - content, name, a read-only path - so neither can
-# deliver a configuration to a host that is not this one.
+# Both libvirt_ignition and libvirt_cloudinit_disk write their file into the
+# provider's own temp directory on the machine running tofu and hand back a
+# LOCAL path, so a remote libvirt answered "Cannot access storage file
+# /home/.../cloudinit-<sum>.iso: No such file or directory". Neither has a pool
+# to write into, so neither can deliver a configuration to a host that is not
+# this one.
 #
 # libvirt_volume can: create.content takes a URL, a file:// one is read
 # locally and streamed into the REMOTE pool. Verified byte for byte - the
 # 43008-byte ISO arrived at 43008 bytes on the host. No capacity here: it is
 # computed from what is uploaded.
+#
+# And an uploaded volume has a path ON THE HYPERVISOR, which is what fw_cfg
+# below needs: the domain reads the file through qemu, on the far side, so a
+# local path would be as useless there as it was to the provider.
 resource "libvirt_volume" "{{ $id }}_seed" {
-  name = "{{ $name }}-seed.iso"
+  name = "{{ $name }}-ignition.json"
   pool = var.pool_name
   create = {
     content = {
-      url = "file://${libvirt_cloudinit_disk.{{ $id }}.path}"
+      url = "file://${libvirt_ignition.{{ $id }}.path}"
     }
   }
 
@@ -371,14 +386,6 @@ resource "libvirt_domain" "{{ $id }}" {
         source = { file = { file = libvirt_volume.{{ $id }}.path } }
         target = { dev = "vda", bus = "virtio" }
       },
-      # The seed is a virtio DISK, not a cdrom: the cloud kernel carries no
-      # sr_mod, so a cdrom is invisible to it and the guest comes up unseeded.
-      {
-        driver   = { name = "qemu", type = "raw" }
-        source   = { file = { file = libvirt_volume.{{ $id }}_seed.path } }
-        target   = { dev = "vdb", bus = "virtio" }
-        readonly = true
-      },
     ]
 
 {{- $nic := libvirtInterface $.Interface }}
@@ -438,6 +445,27 @@ resource "libvirt_domain" "{{ $id }}" {
       auto_deflate        = "on"
       stats               = { period = 10 }
     }
+  }
+
+  # How the Ignition configuration actually reaches the guest. Flatcar's qemu
+  # image reads it from the firmware configuration device under this exact
+  # name, so the file is opened by QEMU on the HYPERVISOR - which is why the
+  # volume above had to be uploaded there and why its path, not the provider's
+  # local one, is what goes here.
+  #
+  # Two separate args and not one string: the provider's own schema says each
+  # item is "one QEMU command-line argument token rather than a shell-joined
+  # string", so "-fw_cfg name=..." as a single value arrives as one token and
+  # qemu rejects it.
+  #
+  # This is also why the seed is no longer a vdb disk: fw_cfg replaces it, and
+  # a disk carrying a configuration nothing reads is a disk that only confuses
+  # whoever looks at the domain next.
+  qemu_commandline = {
+    args = [
+      { value = "-fw_cfg" },
+      { value = "name=opt/org.flatcar-linux/config,file=${libvirt_volume.{{ $id }}_seed.path}" },
+    ]
   }
 }
 {{- end }}

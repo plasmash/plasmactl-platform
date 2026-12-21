@@ -51,11 +51,18 @@ var verifiedResourceTypes = map[string][]string{
 	"scaleway_baremetal_os":     {"data"},
 	// github.com/dmacvicar/terraform-provider-libvirt — docs/resources, listed
 	// at v0.9.9, the current release and the template's version floor:
-	// cloudinit_disk, combustion, domain, ignition, network, pool, volume.
-	// Only the three this template renders are entered here; ignition joins
-	// the list when the Flatcar shape renders it.
+	// cloudinit_disk, combustion, domain, ignition, network, pool, volume -
+	// confirmed against `tofu providers schema -json` on 2026-12-21, which is
+	// the provider itself rather than its docs.
+	//
+	// ignition joined the list that day, when the template moved from
+	// cloud-init to Ignition: a Plasma node runs Flatcar, and Flatcar reads no
+	// cloud-init at all. cloudinit_disk stays entered because it is still a
+	// real type in this provider - the template simply no longer renders it,
+	// which TestLibvirtIgnitionTakesNoPool is what asserts.
 	"libvirt_domain":         {"resource"},
 	"libvirt_volume":         {"resource"},
+	"libvirt_ignition":       {"resource"},
 	"libvirt_cloudinit_disk": {"resource"},
 	"libvirt_pool":           {"resource"},
 }
