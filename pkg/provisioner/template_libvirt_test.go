@@ -554,3 +554,47 @@ func TestLibvirtVolumeImportPrefersTheHostname(t *testing.T) {
 	assert.Contains(t, noHost, `id = "${var.pool_path}/vm-node-001.qcow2"`,
 		"the fallback is the name the template itself gives the resource")
 }
+
+// The node file must say WHICH hypervisor built the machine. Until 2026-12-22
+// the libvirt template emitted zone = "" and region = "", while every other
+// provider's template filled both - so nothing in a libvirt node file said
+// where it lived, and the route to it was re-declared by hand in the domain,
+// in six files. These two fields are that link.
+func TestLibvirtNodeFileRecordsItsHypervisor(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "t",
+		Pools:   []PoolSpec{{Name: "node", Machine: "8c-24576m-128g", Count: 1}},
+		Zone:    "qemu+ssh://skilld@198.51.100.7/system?keyfile=/home/someone/.secrets/id_ed25519",
+		Region:  "/data/plasma/libvirt/",
+	})
+	require.NoError(t, err)
+
+	// RESOLVED, and without the query. The credential path belongs to one
+	// workstation; the node file is tracked by git and travels in a bundle.
+	assert.Contains(t, out, `zone        = "qemu+ssh://skilld@198.51.100.7/system"`)
+	// Scoped to the RECORDED line on purpose: the rendered HCL legitimately
+	// carries the query in variable "libvirt_uri", which is the connection and
+	// needs it. Asserting on the whole output would forbid that too - it did,
+	// on the first run of this test.
+	assert.NotContains(t, out,
+		`zone        = "qemu+ssh://skilld@198.51.100.7/system?keyfile=`,
+		"a node file must not publish one workstation's key path")
+
+	// Trailing slash trimmed, like every other consumer of Region: the value
+	// is joined with a filename to form a volume key.
+	assert.Contains(t, out, `region      = "/data/plasma/libvirt"`)
+}
+
+// A zone that names no hypervisor still records what was actually used, so the
+// node file does not lie. libvirtURI falls back to qemu:///session; the refusal
+// to provision on an unnamed hypervisor belongs to the preflight, not here.
+func TestLibvirtRecordedZoneIsTheResolvedOne(t *testing.T) {
+	out, err := renderOnly("libvirt", ProviderConfig{
+		EnvName: "t",
+		Pools:   []PoolSpec{{Name: "node", Machine: "4c-8192m-64g", Count: 1}},
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, out, `zone        = "qemu:///session"`,
+		"the recorded zone is what was connected to, never the raw field")
+}

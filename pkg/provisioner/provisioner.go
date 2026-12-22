@@ -164,6 +164,27 @@ func templateFuncMap() template.FuncMap {
 		"libvirtURIFor": func(zone string) string {
 			return libvirtURI(ProviderConfig{Zone: zone})
 		},
+		// libvirtURIForRecord is that same URI with its QUERY REMOVED: the
+		// value a node file records to say which hypervisor built this
+		// machine. Two different jobs, hence two helpers.
+		//
+		// The connection needs the query - `?keyfile=...` is how plasmactl's
+		// own libvirt client authenticates, and libvirtURIFor keeps it. The
+		// RECORD must not carry it. Measured 2026-12-22, the zone of this
+		// repository's `vm` platform reads
+		// qemu+ssh://user@host/system?keyfile=~/.cache/.../remote_platform_ed25519
+		// - a path belonging to ONE workstation, while the node file is
+		// tracked by git and travels inside `platform:bundle make`. Recorded
+		// verbatim it is wrong on every other host and publishes a local
+		// layout for nothing: a deploy's credential comes from the vault, and
+		// never from this URI.
+		"libvirtURIForRecord": func(zone string) string {
+			uri := libvirtURI(ProviderConfig{Zone: zone})
+			if base, _, found := strings.Cut(uri, "?"); found {
+				return base
+			}
+			return uri
+		},
 		// libvirtInterface splits a platform's `interface` into a kind and a
 		// device, so the template can emit the right XML for a bridge or for
 		// a libvirt network without asking the hypervisor what it was given.
