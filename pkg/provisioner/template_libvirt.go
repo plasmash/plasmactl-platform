@@ -637,8 +637,8 @@ output "servers" {
       # tonumber(null) and left provider_metadata.server_id empty - which is
       # the one field adoption reads on the next run.
       server_id   = libvirt_domain.{{ $id }}.uuid
-      zone        = ""
-      region      = ""
+      zone        = "{{ libvirtURIForRecord $.Zone }}"
+      region      = "{{ libvirtPoolPath $.Region }}"
       machine     = "{{ $pool.Machine }}"
       pool        = "{{ $pool.Name }}"
       provider    = "libvirt"
